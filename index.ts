@@ -12,6 +12,13 @@ import {
   type WatchGlue,
 } from "./watch";
 import {
+  startPrefillWatch,
+  onPrefillChunk,
+  settlePrefill,
+  stopPrefillWatch,
+  type PrefillGlue,
+} from "./prefill";
+import {
   discoverModelMetadata,
   flushMetadataWrite,
   resetDiscoveryState,
@@ -523,6 +530,17 @@ const watchGlue: WatchGlue = {
   setStatus: (ctx, value) => setLlamaStatus(ctx as ExtensionContext, value),
 };
 
+// Pi-glue for the working line (prefill.ts): stale-safe theme + set.
+// setWorkingMessage(undefined) restores pi's own loading line.
+const prefillGlue: PrefillGlue = {
+  getTheme: (ctx) => {
+    try { return (ctx as ExtensionContext).ui.theme; } catch { return undefined; }
+  },
+  set: (ctx, text) => {
+    try { (ctx as ExtensionContext).ui.setWorkingMessage(text); } catch { /* stale context */ }
+  },
+};
+
 // ── Sampling Tuning ───────────────────────────────────────────────
 // The tuning itself lives in models.json modelOverrides (user-owned, pi merges
 // it last); sampling.ts owns the semantics, this is the UI and the live apply.
@@ -806,6 +824,7 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async () => {
     stopInflightWatch();
+    stopPrefillWatch();
     // Flush pending debounced writes before clearing
     flushModelsWrite();
     flushMetadataWrite();
@@ -840,6 +859,10 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
   // ── Event Handlers ──────────────────────────────────────────────────
 
   pi.on("before_provider_request", (event, ctx) => {
+    // Fresh prefill state for every request (own or not) — a cloud request
+    // must never inherit a previous request's state.
+    startPrefillWatch(prefillGlue, ctx);
+
     const model = ctx.model;
     const provider = (model as any)?.provider;
     if (!PROVIDER_IDS.includes(provider || "")) return;
@@ -850,20 +873,47 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
       void startInflightWatch({ server, modelId: model.id, ctx, glue: watchGlue });
     }
 
-    const budget = thinkingBudgetFor(model!, pi.getThinkingLevel());
-    if (budget === undefined) return;
+    const payload = event.payload as Record<string, unknown> | undefined;
+    const mods: Record<string, unknown> = { ...(payload ?? {}) };
+    let changed = false;
 
-    return {
-      ...(event.payload as Record<string, unknown>),
-      thinking_budget_tokens: budget,
-    };
+    // Prefill progress in the working line while the prompt is processed
+    // (streaming only; ignored by servers without return_progress support)
+    if (payload && typeof payload === "object" && !Array.isArray(payload) && payload.stream !== false) {
+      mods.return_progress = true;
+      changed = true;
+    }
+
+    const budget = thinkingBudgetFor(model!, pi.getThinkingLevel());
+    if (budget !== undefined) {
+      mods.thinking_budget_tokens = budget;
+      changed = true;
+    }
+
+    return changed ? mods : undefined;
+  });
+
+  // Prefill progress chunks in the working line (prefill.ts): the chunk
+  // decides — nothing shows unless it carries prompt_progress. The type
+  // package pinned here predates provider_stream_event (pi 1.0.x), so it is
+  // reached through a narrow local type — a pi without it simply never fires
+  // it (no bar, everything else unchanged).
+  (pi as ExtensionAPI & {
+    on(event: "provider_stream_event", handler: (event: { data: unknown }) => void): void;
+  }).on("provider_stream_event", (event) => {
+    onPrefillChunk(event.data);
+  });
+
+  pi.on("agent_settled", () => {
+    settlePrefill();
   });
 
   // /props metadata after first successful provider response
   // (model is guaranteed loaded by this point — no race with model loading)
   pi.on("after_provider_response", (event, ctx) => {
-    // Headers arrive when llama-server finishes the prompt — stop the
-    // inflight watcher regardless of response status
+    // Headers arrive when the stream starts (with return_progress, right
+    // after the first progress chunk — the model is loaded either way) —
+    // stop the inflight watcher regardless of response status
     const provider = (ctx.model as any)?.provider;
     if (PROVIDER_IDS.includes(provider || "")) stopInflightWatch();
 
