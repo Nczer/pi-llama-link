@@ -57,11 +57,11 @@ The `/llama-load` command has its own progress display (SSE with polling fallbac
 
 ## Prefill Progress
 
-A live bar in pi's working line while the prompt is being processed: `prefill [████░░░░░░] 40% 4.1k/10.2k gen in ~7s`. Shown only for streaming requests that carry `prompt_progress` chunks — the extension injects `return_progress` into its own providers' streaming requests (llama-server emits the chunks; the new router passes the flag and the child's stream through; servers without support ignore the field).
+A live line in the status bar — the same slot as model loading — while the prompt is being processed: `· Prefill 42% 4.1k/10.2k`. Shown only for streaming requests that carry `prompt_progress` chunks — the extension injects `return_progress` into its own providers' streaming requests (llama-server emits the chunks; the new router passes the flag and the child's stream through; servers without support ignore the field).
 
-- **Significance**: the bar appears only when the uncached prompt is above 1024 tokens (at once) or the prefill runs longer than 1 s — short prefills never flash
-- **Cached tokens are not progress**: percent, bar, and ETA track uncached tokens only
-- **Clears** at generation start (first content delta), or on `agent_settled` for streams that never show one; pi's own loading line is restored
+- **Significance**: the line appears only when the uncached prompt is above 1024 tokens (at once) or the prefill runs longer than 1 s — short prefills never flash
+- **Cached tokens are not progress**: the percent tracks uncached tokens only
+- **Clears** at generation start (first content delta), or on `agent_settled` for streams that never show one
 - Requests without progress data show nothing; non-llama providers' request bodies are never modified
 - Needs pi with `provider_stream_event` (1.0.x); on older pi the flag is still injected but nothing is shown
 

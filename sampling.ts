@@ -327,15 +327,43 @@ export function describeOverride(override: SamplingOverride | undefined): string
   return parts.join(" · ") || "server defaults";
 }
 
-/** Sampling line for the /llama-model overlay, e.g. values actually in effect. */
+/**
+ * Note for when the running level is not what a settings value naively says.
+ * pi runs requests at the live session level (clamped to the model's exposed
+ * levels) and only applies per-model/global defaults when the model is
+ * (re)selected, so the two can diverge:
+ *  • live ≠ on-switch → `model default X` / `default X` — the stored level
+ *    pi would apply on the next (re)selection
+ *  • running level is a clamped settings value → `← X`
+ */
+export function switchNote(
+  live: Level,
+  onSwitch: Level,
+  source?: string,
+  clampedFrom?: string,
+): string | undefined {
+  if (live !== onSwitch) {
+    const name = source === "per-model default" ? "model default" : "default";
+    return `${name} ${onSwitch}`;
+  }
+  return clampedFrom ? `← ${clampedFrom}` : undefined;
+}
+
+/**
+ * Sampling line for the /llama-model overlay: the values the request actually
+ * carries (resolved at the live level) plus a note when the level that a
+ * (re)selection would run at differs (see switchNote).
+ */
 export function samplingStatusLine(
   override: SamplingOverride | undefined,
   serverDefaults: SamplingMap | undefined,
   level: Level,
+  note?: string,
 ): string {
+  const label = note ? `${level}${note.startsWith("←") ? " " : " · "}${note}` : level;
   const inEffect = effectiveSampling(override, serverDefaults, level);
   const s = formatSampling(inEffect);
-  if (!s) return `Sampling [${level}]: server values unknown (the model has not answered /props yet)`;
+  if (!s) return `Sampling [${label}]: server values unknown (the model has not answered /props yet)`;
   const tuned = carriesSampling(override) ? "" : " (server defaults)";
-  return `Sampling [${level}]: ${s}${tuned}`;
+  return `Sampling [${label}]: ${s}${tuned}`;
 }

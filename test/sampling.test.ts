@@ -23,6 +23,7 @@ import {
   formatTargetItem,
   formatSampling,
   samplingStatusLine,
+  switchNote,
   num,
   type SamplingOverride,
 } from "../sampling";
@@ -351,5 +352,26 @@ describe("formatting", () => {
       .toBe("Sampling [high]: temp 0.80 · top_k 40 · min_p 0.10");
     expect(samplingStatusLine(undefined, undefined, "low"))
       .toBe("Sampling [low]: server values unknown (the model has not answered /props yet)");
+  });
+  it("switchNote flags when the running level is not the settings value", () => {
+    // same level, no clamping: nothing to note
+    expect(switchNote("xhigh", "xhigh", "current session")).toBeUndefined();
+    // running level differs from the stored default a (re)selection would apply
+    expect(switchNote("xhigh", "low", "per-model default")).toBe("model default low");
+    expect(switchNote("xhigh", "low", "global default")).toBe("default low");
+    // running level is a clamped settings value
+    expect(switchNote("high", "high", "per-model default", "xhigh")).toBe("← xhigh");
+    expect(switchNote("low", "high", "per-model default", "xhigh")).toBe("model default high");
+  });
+  it("samplingStatusLine resolves values at the live level and notes switch divergence", () => {
+    const server = { temperature: 0.8 };
+    expect(samplingStatusLine(undefined, server, "xhigh"))
+      .toBe("Sampling [xhigh]: temp 0.80 (server defaults)");
+    // running at xhigh, but the stored per-model default a (re)selection would apply is low
+    expect(samplingStatusLine(undefined, server, "xhigh", switchNote("xhigh", "low", "per-model default")))
+      .toBe("Sampling [xhigh · model default low]: temp 0.80 (server defaults)");
+    // running level is a clamped settings value
+    expect(samplingStatusLine(undefined, server, "high", switchNote("high", "high", "current session", "xhigh")))
+      .toBe("Sampling [high ← xhigh]: temp 0.80 (server defaults)");
   });
 });

@@ -1,6 +1,6 @@
 /**
  * prefill.ts: chunk parsing, significance thresholds, the state machine
- * (tracking / rate / clear), and formatting.
+ * (tracking / clear), and formatting.
  */
 import { describe, it, expect } from "vitest";
 import {
@@ -10,7 +10,6 @@ import {
   handleChunk,
   formatPrefill,
   fmt,
-  etaText,
   SIGNIFICANT_TOKENS,
   SIGNIFICANT_MS,
 } from "../prefill";
@@ -79,17 +78,7 @@ describe("handleChunk significance", () => {
   });
 });
 
-describe("handleChunk rate and progress", () => {
-  it("computes an instantaneous rate from consecutive chunk deltas", () => {
-    const s = freshPrefillState();
-    const total = 10000;
-    expect(handleChunk(s, progress(0, total, 0), 0)).toBe("render");
-    expect(s.rate).toBeNull(); // first tracked chunk has no predecessor
-    expect(handleChunk(s, progress(2000, total, 200), 200)).toBe("render");
-    expect(s.rate).toBeCloseTo(10000); // 2000 tok / 0.2 s
-    expect(s.etaSec).toBeCloseTo((total - 2000) / 10000);
-  });
-
+describe("handleChunk progress", () => {
   it("measures against the uncached remainder and clamps to 1", () => {
     const s = freshPrefillState();
     const total = SIGNIFICANT_TOKENS + 1;
@@ -120,37 +109,36 @@ describe("handleChunk clear", () => {
 describe("formatPrefill", () => {
   const theme = { fg: (_c: string, s: string) => s };
 
-  it("renders label, bar, percent, tokens, and eta", () => {
+  it("renders the status-bar line in house style (dim · accent verb dim detail)", () => {
     const s = freshPrefillState();
-    const total = 2000;
-    handleChunk(s, progress(0, total, 0), 0);
-    handleChunk(s, progress(1000, total, 1000), 1000);
-    const text = formatPrefill(s, theme);
-    expect(text).toContain("prefill");
-    expect(text).toContain("[█████░░░░░]"); // 50% of width 10
-    expect(text).toContain("50%");
-    expect(text).toContain("1.0k/2.0k");
-    expect(text).toMatch(/gen in ~\d+s/);
+    handleChunk(s, progress(0, 2000, 0), 0);
+    handleChunk(s, progress(1000, 2000, 1000), 1000);
+    expect(formatPrefill(s, theme)).toBe("· Prefill 50% 1.0k/2.0k");
   });
 
-  it("omits the eta when the rate is unknown", () => {
+  it("tracks processed/total as prefill advances", () => {
     const s = freshPrefillState();
-    handleChunk(s, progress(0, 4000, 0), 0); // no predecessor → no rate
-    expect(formatPrefill(s, theme)).not.toContain("gen in");
+    handleChunk(s, progress(0, 4000, 0), 0);
+    expect(formatPrefill(s, theme)).toBe("· Prefill 0% 0/4.0k");
+    handleChunk(s, progress(3000, 4000, 1000), 1000);
+    expect(formatPrefill(s, theme)).toBe("· Prefill 75% 3.0k/4.0k");
+  });
+
+  it("keeps the theme receiver (pi's Theme.fg reads this.* internally)", () => {
+    const receiverTheme = {
+      tokenAnsi: (_token: string) => (s: string) => s,
+      fg(token: string, s: string) { return this.tokenAnsi(token)(s); },
+    };
+    const s = freshPrefillState();
+    handleChunk(s, progress(1000, 2000, 1000), 1000);
+    expect(formatPrefill(s, receiverTheme)).toContain("Prefill");
   });
 });
 
-describe("fmt / etaText", () => {
+describe("fmt", () => {
   it("abbreviates thousands", () => {
     expect(fmt(999)).toBe("999");
     expect(fmt(1410)).toBe("1.4k");
     expect(fmt(27300)).toBe("27.3k");
-  });
-
-  it("formats etas per range", () => {
-    expect(etaText(0.4)).toBe("gen now");
-    expect(etaText(3.4)).toBe("gen in ~4s");
-    expect(etaText(125)).toBe("gen in ~2m 5s");
-    expect(etaText(180)).toBe("gen in ~3m");
   });
 });

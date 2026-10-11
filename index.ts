@@ -35,7 +35,9 @@ import {
 import {
   SAMPLING_KEYS,
   exposedLevels,
+  clampLevel,
   effectiveLevel,
+  switchNote,
   effectiveOverride,
   keyProvenance,
   formatKeyItem,
@@ -48,6 +50,7 @@ import {
   num,
   type SamplingKey,
   type SamplingTarget,
+  type Level,
 } from "./sampling";
 import {
   PROVIDER_NAME,
@@ -530,15 +533,13 @@ const watchGlue: WatchGlue = {
   setStatus: (ctx, value) => setLlamaStatus(ctx as ExtensionContext, value),
 };
 
-// Pi-glue for the working line (prefill.ts): stale-safe theme + set.
-// setWorkingMessage(undefined) restores pi's own loading line.
+// Pi-glue for prefill progress (prefill.ts): same status-bar slot as
+// model loading, so it dedupes with the loading line.
 const prefillGlue: PrefillGlue = {
   getTheme: (ctx) => {
     try { return (ctx as ExtensionContext).ui.theme; } catch { return undefined; }
   },
-  set: (ctx, text) => {
-    try { (ctx as ExtensionContext).ui.setWorkingMessage(text); } catch { /* stale context */ }
-  },
+  set: (ctx, text) => setLlamaStatus(ctx as ExtensionContext, text),
 };
 
 // ── Sampling Tuning ───────────────────────────────────────────────
@@ -576,11 +577,15 @@ function samplingLineFor(pi: ExtensionAPI, model: ProviderModelConfig | undefine
   if (!model || !PROVIDER_IDS.includes(providerId)) return undefined;
   const override = effectiveOverride(readModelsJson(), providerId, model.id);
   const defaults = loadMetadataOverlay()[providerId]?.[model.id]?.sampling;
-  const { level } = effectiveLevel(
+  const session = pi.getThinkingLevel();
+  // Requests run at the live session level (clamped to the model's exposed
+  // levels); per-model/global defaults only apply when pi (re)selects the model.
+  const live = clampLevel(session as Level, exposedLevels(model as Record<string, any>)) as Level;
+  const { level: onSwitch, source, clampedFrom } = effectiveLevel(
     model as Record<string, any>, providerId, model.id,
-    piThinkingSettings(pi), pi.getThinkingLevel(),
+    piThinkingSettings(pi), session,
   );
-  return samplingStatusLine(override, defaults, level);
+  return samplingStatusLine(override, defaults, live, switchNote(live, onSwitch, source, clampedFrom));
 }
 
 /**
@@ -648,13 +653,18 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
   }
 
   const defaults = loadMetadataOverlay()[providerId]?.[modelId]?.sampling;
-  const { level, source, clampedFrom } = effectiveLevel(
+  const session = pi.getThinkingLevel();
+  const live = clampLevel(session as Level, exposedLevels(model as Record<string, any>)) as Level;
+  const { level: onSwitch, source, clampedFrom } = effectiveLevel(
     model as Record<string, any>, providerId, modelId,
-    piThinkingSettings(pi), pi.getThinkingLevel(),
+    piThinkingSettings(pi), session,
   );
-  const levelNote = clampedFrom
-    ? `${level} (settings say "${clampedFrom}", the model does not expose it)`
-    : `${level} (${source})`;
+  const levelNote =
+    live !== onSwitch
+      ? `${live} · ${switchNote(live, onSwitch, source, clampedFrom)}`
+      : clampedFrom
+        ? `${live} (settings say "${clampedFrom}", the model does not expose it)`
+        : live;
   const serverText = defaults ? formatSampling(defaults) : "unknown (no /props read for this model yet)";
 
   // Only exposed levels are offered: pi clamps the requested level before the
@@ -877,7 +887,7 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
     const mods: Record<string, unknown> = { ...(payload ?? {}) };
     let changed = false;
 
-    // Prefill progress in the working line while the prompt is processed
+    // Prefill progress in the status bar while the prompt is processed
     // (streaming only; ignored by servers without return_progress support)
     if (payload && typeof payload === "object" && !Array.isArray(payload) && payload.stream !== false) {
       mods.return_progress = true;
@@ -893,11 +903,11 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
     return changed ? mods : undefined;
   });
 
-  // Prefill progress chunks in the working line (prefill.ts): the chunk
+  // Prefill progress chunks in the status bar (prefill.ts): the chunk
   // decides — nothing shows unless it carries prompt_progress. The type
   // package pinned here predates provider_stream_event (pi 1.0.x), so it is
   // reached through a narrow local type — a pi without it simply never fires
-  // it (no bar, everything else unchanged).
+  // it (no line, everything else unchanged).
   (pi as ExtensionAPI & {
     on(event: "provider_stream_event", handler: (event: { data: unknown }) => void): void;
   }).on("provider_stream_event", (event) => {
