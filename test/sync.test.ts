@@ -162,6 +162,57 @@ describe("syncToModelsJson (integration, local HTTP server)", () => {
     const wrote = await sync.syncToModelsJson();
     expect(wrote).toBe(false);
   });
+
+  it("a changed server url rewrites the provider even when models are unchanged", async () => {
+    const file = JSON.parse(readFileSync(modelsFile, "utf-8"));
+    file.providers["llama-cpp"].baseUrl = "http://127.0.0.1:1/v1"; // stale port
+    writeFileSync(modelsFile, JSON.stringify(file));
+
+    expect(await sync.syncToModelsJson()).toBe(true);
+    sync.flushModelsWrite();
+
+    const provider = JSON.parse(readFileSync(modelsFile, "utf-8")).providers["llama-cpp"];
+    expect(provider.baseUrl).toBe(process.env.LLAMA_SERVER_URL + "/v1");
+    expect(provider.models[0].id).toBe("short-1"); // models carried through
+  });
+
+  it("drops apiKey when auth.json holds a credential for the provider", async () => {
+    writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "llama-cpp": { type: "api_key", key: "k-live" } }));
+    try {
+      const file = JSON.parse(readFileSync(modelsFile, "utf-8"));
+      file.providers["llama-cpp"].apiKey = "sk-placeholder"; // stale copy to drop
+      file.providers["llama-cpp"].models[0].contextWindow = 4096; // stale: forces a rewrite
+      writeFileSync(modelsFile, JSON.stringify(file));
+
+      expect(await sync.syncToModelsJson()).toBe(true);
+      sync.flushModelsWrite();
+
+      const provider = JSON.parse(readFileSync(modelsFile, "utf-8")).providers["llama-cpp"];
+      expect(provider.apiKey).toBeUndefined();
+      expect(provider.models[0].contextWindow).toBe(8192); // the rewrite happened
+    } finally {
+      rmSync(join(agentDir, "auth.json"), { force: true });
+    }
+  });
+
+  it("a credential under another provider id does not suppress apiKey (fallback key is written)", async () => {
+    writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "llama-server": { type: "api_key", key: "k-other" } }));
+    try {
+      (await import("../server")).clearCaches(); // resolveApiKey caches per session
+      const file = JSON.parse(readFileSync(modelsFile, "utf-8"));
+      file.providers["llama-cpp"].models[0].contextWindow = 4096; // stale: forces a rewrite
+      writeFileSync(modelsFile, JSON.stringify(file));
+
+      expect(await sync.syncToModelsJson()).toBe(true);
+      sync.flushModelsWrite();
+
+      const provider = JSON.parse(readFileSync(modelsFile, "utf-8")).providers["llama-cpp"];
+      expect(provider.apiKey).toBe("k-other"); // exact-id lookup failed → fallback key
+    } finally {
+      rmSync(join(agentDir, "auth.json"), { force: true });
+      (await import("../server")).clearCaches();
+    }
+  });
 });
 
 describe("syncToModelsJson with an unreported context size", () => {
@@ -197,7 +248,12 @@ describe("syncToModelsJson with an unreported context size", () => {
   it("keeps the size models.json already records rather than losing it", async () => {
     writeFileSync(
       modelsFile,
-      JSON.stringify({ providers: { "llama-cpp": { models: [{ id: "short-1", input: ["text"], contextWindow: 8192, maxTokens: 8192, reasoning: false }] } } }),
+      JSON.stringify({ providers: { "llama-cpp": {
+        baseUrl: process.env.LLAMA_SERVER_URL + "/v1",
+        api: "openai-completions",
+        apiKey: "sk-placeholder",
+        models: [{ id: "short-1", input: ["text"], contextWindow: 8192, maxTokens: 8192, reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+      } } }),
     );
     expect(await sync.syncToModelsJson(undefined, (v) => notified.push(v))).toBe(false); // unchanged → no rewrite
     const entry = JSON.parse(readFileSync(modelsFile, "utf-8")).providers["llama-cpp"].models[0];

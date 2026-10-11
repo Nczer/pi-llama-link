@@ -12,6 +12,7 @@ import {
   gatherServers,
   resolveServers,
   resolveApiKey,
+  hasStoredCredential,
   PROVIDER_IDS,
   isAutoExposedCacheEntry,
   resolveContextSize,
@@ -211,6 +212,12 @@ export async function syncToModelsJson(
     const apiIds = resolveApiIds(filteredModels);
     validModels.set(server.id, new Set(apiIds.values()));
 
+    // A changed server URL (e.g. a new port) rewrites the provider even when
+    // the model list is unchanged — modelsChanged alone would keep the old
+    // baseUrl in models.json until something else drifted.
+    const baseUrl = server.url + "/v1";
+    const baseUrlStale = config.providers[server.id]?.baseUrl !== baseUrl;
+
     const modelConfigs: SyncedModel[] = filteredModels.map(m => {
       const id = apiIds.get(m.id)!;
       // An unreported context size stays unknown: keep what models.json already
@@ -249,15 +256,22 @@ export async function syncToModelsJson(
       return result;
     });
 
-    if (!modelsChanged(existing, modelsWithOverlay)) continue;
+    if (!baseUrlStale && !modelsChanged(existing, modelsWithOverlay)) continue;
 
     // Spread the existing provider so user-owned provider keys (modelOverrides,
     // headers, compat, ...) survive a rewrite of the ones llama-link owns
+    const providerCfg: Record<string, any> = { ...config.providers[server.id] };
+    // pi resolves a stored auth.json credential (exact provider id) before any
+    // models.json apiKey, so when one exists the field is dropped — auth.json
+    // stays the single source of truth. Without a credential the placeholder
+    // (or a fallback key) keeps the provider registered and usable.
+    if (hasStoredCredential(server.id)) delete providerCfg.apiKey;
+    else providerCfg.apiKey = resolveApiKey(server.id);
+
     config.providers[server.id] = {
-      ...config.providers[server.id],
-      baseUrl: server.url + "/v1",
+      ...providerCfg,
+      baseUrl,
       api: "openai-completions",
-      apiKey: resolveApiKey(server.id),
       models: modelsWithOverlay.map(m => ({ ...m, reasoning: m.reasoning ?? false })),
     };
     pendingUnknownContext += modelsWithOverlay.filter((m: any) => m.contextWindow === undefined).length;

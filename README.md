@@ -21,12 +21,12 @@ One local server always present. Remote server is opt-in.
 
 | Provider ID | Default | Configurable |
 |-------------|---------|--------------|
-| `llama-cpp` | `http://127.0.0.1:8080` | Yes (see below) |
+| `llama-cpp` | `http://127.0.0.1:9931` | Yes (see below) |
 | `llama-cpp-remote` | None (opt-in) | Yes (`remoteUrl`) |
 
 ### URL Resolution (local server)
 
-Priority order: `LLAMA_SERVER_URL` env → `serverUrl` setting → `127.0.0.1:8080`.
+Priority order: `LLAMA_SERVER_URL` env → `serverUrl` setting → `127.0.0.1:9931`.
 
 ### URL Resolution (remote server)
 
@@ -38,7 +38,7 @@ Priority order: `LLAMA_SERVER_URL` env → `serverUrl` setting → `127.0.0.1:80
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `serverUrl` | `http://127.0.0.1:8080` | Local server URL (overridden by env var) |
+| `serverUrl` | `http://127.0.0.1:9931` | Local server URL (overridden by env var) |
 | `remoteUrl` | None | Remote server URL (opt-in) |
 
 Loading is all-or-nothing: pi auto-scans `~/.pi/agent/extensions/`, so to silence the extension move its folder out (e.g. `llama-link.disabled`) and `/reload`, or run `pi --no-extensions`.
@@ -79,9 +79,10 @@ Syncs model metadata to `~/.pi/agent/models.json` whenever models are needed —
 - Model `id` uses the model's first alias when present (e.g. `Qwen3.8-27B` instead of `Qwen3.8-27B-Q4_K_XL`). llama.cpp resolves aliases on every endpoint (`/v1/chat/completions`, `/props`, `/slots`, `/models/load|unload`), so the alias is directly usable as the request model. Real ids are always reserved; on alias collision the first model wins.
 - Persisted metadata (`llama-metadata.json`) is re-keyed from old real ids to alias ids on sync, so thinking/context overrides survive
 - Sampling config (`samplingParams`, `samplingParamsByThinkingLevel`) already on a model entry is carried into the rebuilt entry, and `modelOverrides` is spread untouched — a sync never drops tuning
-- Skips write if model list and context windows are unchanged
+- Skips write if model list, context windows, and server URL are unchanged
 - **Nothing is rewritten without a change**: `modelsChanged()` gates a sync, `setSampling` reports no change when the value is already there or there is nothing to clear, `persistModelMetadata` skips an identical re-persist (the same `/props` answer every session), `patchExtSettings`/`loadExtSettings` skip a patch that changes nothing
 - Each server writes under its own provider key
+- `apiKey` is omitted when `auth.json` holds a credential for that provider id (pi resolves the stored credential itself, keeping auth.json the single source of truth); without one, the resolved key or `sk-placeholder` is written so the provider stays registered
 - Filters out auto-exposed HF cache entries (undefined models like `unsloth/Qwen3.6-27B-MTP-GGUF:Q4_K_XL`)
 - Removes provider entries for servers no longer configured (e.g., remote URL unset)
 - **Parse tolerance**: `models.json` is read with JSON comments and a BOM stripped (same treatment pi gives it), so a hand-annotated file is not mistaken for an empty one. When the file still cannot be parsed, every writer (`sync`, `/llama-sampling`) leaves it alone and reports the problem instead of rewriting it. Note that a write that *does* happen re-serializes the file, so hand-written comments in it are not preserved

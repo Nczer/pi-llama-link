@@ -48,7 +48,7 @@ export interface LlamaLinkSettings {
 }
 
 export const LLAMA_LINK_DEFAULTS: LlamaLinkSettings = {
-  serverUrl: "http://127.0.0.1:8080",
+  serverUrl: "http://127.0.0.1:9931",
   remoteUrl: null,
 };
 
@@ -204,7 +204,7 @@ export function resolveLocalUrl(): string {
   const envOverride = process.env.LLAMA_SERVER_URL;
   const settings = loadSettings();
 
-  return (envOverride || settings.serverUrl || "http://127.0.0.1:8080").replace(/\/+$/, "");
+  return (envOverride || settings.serverUrl || "http://127.0.0.1:9931").replace(/\/+$/, "");
 }
 
 export function resolveRemoteUrl(): string | undefined {
@@ -255,6 +255,24 @@ export function resolveApiKey(serverId: string): string {
   const key = resolveApiKeyFromDisk(serverId);
   apiKeyCache.set(serverId, key);
   return key;
+}
+
+/**
+ * True when auth.json holds a usable api_key credential under this exact
+ * provider id — mirroring pi's CredentialStore lookup (exact id, no
+ * cross-provider fallback). Sync uses it to keep apiKey out of models.json
+ * when pi can resolve the key from auth.json itself.
+ */
+export function hasStoredCredential(serverId: string): boolean {
+  const authPath = join(agentDir(), "auth.json");
+  if (!existsSync(authPath)) return false;
+  try {
+    const cfg = JSON.parse(readFileSync(authPath, "utf-8"));
+    const cred = cfg?.[serverId];
+    return cred?.type === "api_key" && typeof cred?.key === "string" && cred.key.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 // ── HTTP Client (per-server) ────────────────────────────────────────────

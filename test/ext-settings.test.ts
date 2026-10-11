@@ -7,7 +7,7 @@ import { loadExtSettings, patchExtSettings } from "../ext-settings";
 let dir: string;
 let file: string;
 
-const DEFAULTS = { serverUrl: "http://127.0.0.1:8080", remoteUrl: null };
+const DEFAULTS = { serverUrl: "http://127.0.0.1:9931", remoteUrl: null };
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "llama-link-test-"));
@@ -34,7 +34,7 @@ describe("loadExtSettings", () => {
     expect(s.remoteUrl).toBe("http://r:1");
     const raw = JSON.parse(readFileSync(file, "utf8"));
     expect(raw["other-ext"]).toEqual({ keep: true });
-    expect(raw["llama-link"].serverUrl).toBe("http://127.0.0.1:8080");
+    expect(raw["llama-link"].serverUrl).toBe("http://127.0.0.1:9931");
   });
 
   it("treats a non-object namespace as defaults", () => {

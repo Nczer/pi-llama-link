@@ -224,8 +224,8 @@ describe("resolveServers", () => {
     const servers = server.resolveServers();
     expect(servers).toHaveLength(1);
     expect(servers[0].id).toBe("llama-cpp");
-    expect(servers[0].url).toBe("http://127.0.0.1:8080");
-    expect(servers[0].name).toBe("Local (127.0.0.1:8080)");
+    expect(servers[0].url).toBe("http://127.0.0.1:9931");
+    expect(servers[0].name).toBe("Local (127.0.0.1:9931)");
   });
 
   it("settings remoteUrl adds a remote server (trailing slash stripped)", () => {
@@ -258,5 +258,22 @@ describe("resolveApiKey", () => {
     expect(server.resolveApiKey("llama-cpp-remote")).toBe("k-cpp");
     writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "llama-server": { key: "k-srv" } }));
     expect(server.resolveApiKey("llama-server")).toBe("k-srv");
+  });
+});
+
+describe("hasStoredCredential", () => {
+  it("true only for a well-formed api_key credential under the exact id", () => {
+    writeFileSync(join(agentDir, "auth.json"), JSON.stringify({
+      "llama-cpp": { type: "api_key", key: "k" },
+      "llama-cpp-remote": { type: "api_key" }, // no key
+      "llama-server": { type: "oauth", access: "a", refresh: "r", expires: 1 }, // not api_key
+      "other": { key: "no-type" }, // pi rejects entries without type
+    }));
+    expect(server.hasStoredCredential("llama-cpp")).toBe(true);
+    expect(server.hasStoredCredential("llama-cpp-remote")).toBe(false);
+    expect(server.hasStoredCredential("llama-server")).toBe(false);
+    expect(server.hasStoredCredential("other")).toBe(false);
+    rmSync(join(agentDir, "auth.json"));
+    expect(server.hasStoredCredential("llama-cpp")).toBe(false);
   });
 });
