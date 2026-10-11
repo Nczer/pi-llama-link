@@ -36,6 +36,13 @@ describe("serverSamplingDefaults", () => {
       }),
     ).toEqual({ temperature: 0.8, top_p: 0.95, top_k: 40, min_p: 0.05 });
   });
+  it("normalizes the float32 artifacts /props emits (0.95f → 0.949999988079071)", () => {
+    expect(
+      serverSamplingDefaults({
+        default_generation_settings: { params: { temperature: 1, top_p: 0.949999988079071, top_k: 20, min_p: 0.05000000074505806 } },
+      }),
+    ).toEqual({ temperature: 1, top_p: 0.95, top_k: 20, min_p: 0.05 });
+  });
   it("missing / non-numeric params → undefined", () => {
     expect(serverSamplingDefaults(undefined)).toBeUndefined();
     expect(serverSamplingDefaults({ default_generation_settings: {} })).toBeUndefined();

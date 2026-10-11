@@ -48,14 +48,18 @@ export interface SamplingOverride {
   samplingParamsByThinkingLevel?: Record<string, SamplingMap>;
 }
 
-/** Sampling defaults the server reports for this model (/props). */
+/**
+ * Sampling defaults the server reports for this model (/props).
+ * llama-server holds params as float32, and /props prints the full float64
+ * expansion (0.95f → 0.949999988079071) — round to the intended decimal.
+ */
 export function serverSamplingDefaults(props: any): SamplingMap | undefined {
   const params = props?.default_generation_settings?.params;
   if (!params || typeof params !== "object") return undefined;
   const out: SamplingMap = {};
   for (const key of SAMPLING_KEYS) {
     const v = params[key];
-    if (typeof v === "number" && Number.isFinite(v)) out[key] = v;
+    if (typeof v === "number" && Number.isFinite(v)) out[key] = Math.round(v * 1e4) / 1e4;
   }
   return Object.keys(out).length ? out : undefined;
 }
