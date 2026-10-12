@@ -1,20 +1,35 @@
 /**
- * provider.ts: the pure model builder — alias ids, context-size fallback
- * chain, HF-cache filtering, capability overlay, sampling carry.
+ * provider.ts: the pure model builder (alias ids, context-size fallback
+ * chain, HF-cache filtering, capability overlay, sampling carry) and the
+ * native provider's refreshModels (local HTTP /models, fake publish).
  *
- * No I/O: overlay and previous catalog are passed in as fixtures, so no
- * HOME redirection is needed.
+ * HOME is redirected to a temp dir BEFORE importing the module: the
+ * metadata path binds at module load, and refreshModels reads (and on
+ * alias re-keying writes) the real metadata file.
  */
-import { describe, it, expect } from "vitest";
-import { resolveApiIds, buildModels, filterExposed } from "../provider";
-import type { ModelMetadata } from "../metadata";
-import type { ModelsDataProperty } from "../server";
+import { describe, it, expect, afterAll, beforeAll } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import http from "node:http";
 
-const SERVER = "llama-cpp";
+const home = mkdtempSync(join(tmpdir(), "llama-link-provider-"));
+process.env.HOME = home;
+mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+
+const provider = await import("../provider");
+const serverMod = await import("../server");
+
+afterAll(() => {
+  delete process.env.LLAMA_SERVER_URL;
+  rmSync(home, { recursive: true, force: true });
+});
 
 // ── Fixtures ────────────────────────────────────────────────────────────
 
-const MODELS: ModelsDataProperty[] = [
+const SERVER = "llama-cpp";
+
+const MODELS: serverMod.ModelsDataProperty[] = [
   {
     id: "real-qwen",
     aliases: ["qwen"],
@@ -30,7 +45,7 @@ const MODELS: ModelsDataProperty[] = [
   { id: "real-plain" }, // no alias, no meta, no architecture
 ];
 
-const OVERLAY: ModelMetadata = {
+const OVERLAY: import("../metadata").ModelMetadata = {
   [SERVER]: {
     qwen: { thinking: "effort", effortLevels: ["high", "medium"], effortAliases: { max: "high" } },
     gemma: { thinking: "toggle", contextWindow: 65536 },
@@ -43,11 +58,17 @@ const PREVIOUS: Array<Record<string, any>> = [
 ];
 
 function build(
-  models: ModelsDataProperty[] = MODELS,
-  overlay: ModelMetadata = OVERLAY,
+  models: serverMod.ModelsDataProperty[] = MODELS,
+  overlay: import("../metadata").ModelMetadata = OVERLAY,
   previous: Array<Record<string, any>> = PREVIOUS,
 ) {
-  return buildModels(SERVER, filterExposed(models), resolveApiIds(filterExposed(models)), overlay, previous);
+  return provider.buildModels(
+    SERVER,
+    provider.filterExposed(models),
+    provider.resolveApiIds(provider.filterExposed(models)),
+    overlay,
+    previous,
+  );
 }
 
 function byId(models: Array<Record<string, any>>, id: string): Record<string, any> {
@@ -60,7 +81,7 @@ function byId(models: Array<Record<string, any>>, id: string): Record<string, an
 
 describe("resolveApiIds", () => {
   it("first alias wins, real ids always reserved", () => {
-    const ids = resolveApiIds([
+    const ids = provider.resolveApiIds([
       { id: "real-1", aliases: ["short-1"] },
       { id: "real-2", aliases: ["short-2"] },
     ]);
@@ -69,7 +90,7 @@ describe("resolveApiIds", () => {
   });
 
   it("alias colliding with another model's real id → real id", () => {
-    const ids = resolveApiIds([
+    const ids = provider.resolveApiIds([
       { id: "a", aliases: ["b"] }, // "b" is reserved (real id of model 2)
       { id: "b", aliases: ["c"] },
     ]);
@@ -78,7 +99,7 @@ describe("resolveApiIds", () => {
   });
 
   it("duplicate aliases: first model claims, later falls back", () => {
-    const ids = resolveApiIds([
+    const ids = provider.resolveApiIds([
       { id: "x", aliases: ["same"] },
       { id: "y", aliases: ["same"] },
     ]);
@@ -91,12 +112,12 @@ describe("resolveApiIds", () => {
 
 describe("filterExposed", () => {
   it("drops auto-exposed HF cache entries, keeps the rest", () => {
-    const models: ModelsDataProperty[] = [
+    const models: serverMod.ModelsDataProperty[] = [
       { id: "Qwen/Qwen3-8B", status: { value: "loaded", args: ["--hf-repo", "Qwen/Qwen3-8B"] } },
       { id: "real-1", status: { value: "loaded", args: ["--hf-repo", "someone-else/repo"] } },
       { id: "real-2" },
     ];
-    const kept = filterExposed(models).map((m) => m.id);
+    const kept = provider.filterExposed(models).map((m) => m.id);
     expect(kept).toEqual(["real-1", "real-2"]);
   });
 });
@@ -143,7 +164,7 @@ describe("buildModels: context size", () => {
   });
 
   it("router-style --ctx-size args count as reported", () => {
-    const models: ModelsDataProperty[] = [
+    const models: serverMod.ModelsDataProperty[] = [
       { id: "real-1", status: { value: "loaded", args: ["--ctx-size", "12288"] } },
     ];
     expect(byId(build(models, {}, []), "real-1").contextWindow).toBe(12288);
@@ -202,5 +223,177 @@ describe("buildModels: sampling carry", () => {
 
   it("no previous → nothing carried", () => {
     expect(byId(build(MODELS, OVERLAY, []), "real-plain").samplingParams).toBeUndefined();
+  });
+});
+
+// ── Native provider: refreshModels ──────────────────────────────────────
+
+/** A fake pi RefreshModelsContext recording every publication. */
+function makeContext(opts: { stored?: any; allowNetwork?: boolean } = {}) {
+  const published: any[] = [];
+  return {
+    stored: opts.stored,
+    allowNetwork: opts.allowNetwork ?? true,
+    signal: new AbortController().signal,
+    // Mirrors pi: a successful publish runs update() so the provider's
+    // in-memory catalog reflects what was persisted.
+    publish: async (publication: any) => {
+      published.push(publication);
+      publication.update?.();
+      return true;
+    },
+    published,
+  };
+}
+
+describe("native provider: refreshModels", () => {
+  let httpServer: http.Server;
+  let url: string;
+  let requests = 0;
+
+  const liveModels: any[] = [
+    { id: "real-1", aliases: ["short-1"], architecture: { input_modalities: ["text"] }, meta: { n_ctx: 8192 } },
+  ];
+
+  beforeAll(async () => {
+    httpServer = http.createServer((_req, res) => {
+      requests++;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ models: liveModels, data: liveModels }));
+    });
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    url = `http://127.0.0.1:${(httpServer.address() as any).port}`;
+    process.env.LLAMA_SERVER_URL = url;
+    serverMod.clearCaches();
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    serverMod.clearCaches();
+    provider.clearCatalogStash();
+  });
+
+  it("fetches the live catalog, builds pi models, persists them", async () => {
+    provider.clearCatalogStash();
+    const server = serverMod.resolveServers()[0];
+    expect(server.id).toBe(SERVER);
+    const p = provider.createLlamaLinkProvider(server);
+
+    const ctx = makeContext();
+    await p.refreshModels(ctx);
+
+    expect(requests).toBe(1);
+    const models = p.getModels();
+    expect(models).toHaveLength(1);
+    expect(models[0].id).toBe("short-1"); // alias as the pi id
+    expect(models[0].provider).toBe(SERVER);
+    expect(models[0].api).toBe("openai-completions");
+    expect(models[0].baseUrl).toBe(url + "/v1");
+    expect(models[0].contextWindow).toBe(8192);
+
+    const persisted = ctx.published.find((pub) => pub.persist);
+    expect(persisted?.persist.models).toEqual(models);
+    expect(persisted?.persist.checkedAt).toBeTypeOf("number");
+  });
+
+  it("a stashed catalog is consumed instead of fetching", async () => {
+    const server = serverMod.resolveServers()[0];
+    const p = provider.createLlamaLinkProvider(server);
+    requests = 0;
+    provider.stashCatalogs([{ server, ready: true, models: liveModels, mode: "router" }]);
+
+    const ctx = makeContext();
+    await p.refreshModels(ctx);
+
+    expect(requests).toBe(0); // no network call
+    expect(p.getModels()).toHaveLength(1);
+    expect(ctx.published.find((pub) => pub.persist)).toBeDefined();
+  });
+
+  it("server down → the stored catalog is restored, nothing persisted", async () => {
+    const savedUrl = process.env.LLAMA_SERVER_URL;
+    process.env.LLAMA_SERVER_URL = "http://127.0.0.1:1"; // dead port
+    try {
+      const server = serverMod.resolveServers()[0];
+      const p = provider.createLlamaLinkProvider(server);
+    const storedModels = [
+      {
+        id: "short-1", name: "short-1", provider: SERVER, api: "openai-completions",
+        baseUrl: "http://127.0.0.1:1/v1", input: ["text"], contextWindow: 4096,
+        maxTokens: 4096, reasoning: false,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      },
+    ];
+      const ctx = makeContext({ stored: { models: storedModels, checkedAt: 1 } });
+      await p.refreshModels(ctx);
+
+      expect(p.getModels()).toEqual(storedModels); // restored
+      expect(ctx.published.find((pub) => pub.persist)).toBeUndefined(); // no write
+    } finally {
+      process.env.LLAMA_SERVER_URL = savedUrl;
+    }
+  });
+
+  it("unchanged catalog → no persistence", async () => {
+    provider.clearCatalogStash();
+    const server = serverMod.resolveServers()[0];
+    const p = provider.createLlamaLinkProvider(server);
+
+    // First refresh publishes the catalog; feed it back as stored state.
+    const first = makeContext();
+    await p.refreshModels(first);
+    const persisted = first.published.find((pub) => pub.persist)!.persist;
+
+    const ctx = makeContext({ stored: persisted });
+    await p.refreshModels(ctx);
+
+    expect(ctx.published.find((pub) => pub.persist)).toBeUndefined();
+    expect(p.getModels()).toEqual(persisted.models);
+  });
+
+  it("a vanished server keeps its stored catalog without touching the network", async () => {
+    // The server id is no longer in the live config
+    const server = { id: "llama-cpp-remote", name: "Gone", url: "http://127.0.0.1:1" };
+    const p = provider.createLlamaLinkProvider(server);
+    const storedModels = [
+      {
+        id: "m1", name: "m1", provider: "llama-cpp-remote", api: "openai-completions",
+        baseUrl: "http://127.0.0.1:1/v1", input: ["text"], reasoning: false,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      },
+    ];
+    const ctx = makeContext({ stored: { models: storedModels, checkedAt: 1 } });
+    await p.refreshModels(ctx);
+
+    expect(p.getModels()).toEqual(storedModels);
+    expect(ctx.published.find((pub) => pub.persist)).toBeUndefined();
+  });
+});
+
+describe("native provider: auth", () => {
+  it("resolve falls back to the 'local' key + live baseUrl without a credential", async () => {
+    const server = serverMod.resolveServers()[0];
+    const p: any = provider.createLlamaLinkProvider(server);
+    const result = await p.auth.apiKey.resolve({ ctx: {}, signal: new AbortController().signal });
+    expect(result.auth.apiKey).toBe("local");
+    expect(result.auth.baseUrl).toBe(server.url + "/v1");
+    expect(result.source).toBe("settings");
+  });
+
+  it("a pi-stored credential wins over the auth.json lookup", async () => {
+    const server = serverMod.resolveServers()[0];
+    const p: any = provider.createLlamaLinkProvider(server);
+    const result = await p.auth.apiKey.resolve({
+      ctx: {},
+      credential: { type: "api_key", key: "secret-key" },
+      signal: new AbortController().signal,
+    });
+    expect(result.auth.apiKey).toBe("secret-key");
+    expect(result.source).toBe("stored credential");
+  });
+
+  it("check is undefined for a vanished server", async () => {
+    const p: any = provider.createLlamaLinkProvider({ id: "llama-cpp-remote", name: "Gone", url: "http://127.0.0.1:1" });
+    await expect(p.auth.apiKey.check({ ctx: {}, signal: new AbortController().signal })).resolves.toBeUndefined();
   });
 });

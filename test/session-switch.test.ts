@@ -82,6 +82,8 @@ async function run(
   const pi: any = {
     on: (name: string, h: any) => { handlers[name] = h; },
     registerCommand: (name: string, def: any) => { commands[name] = def.handler; },
+    registerProvider: () => {},
+    unregisterProvider: () => {},
     getThinkingLevel: () => "low",
     setModel: async (m: any) => { setModels.push(`${m.provider}/${m.id}`); return true; },
   };

@@ -25,13 +25,18 @@ import {
   loadMetadataOverlay,
 } from "./metadata";
 import {
-  syncToModelsJson,
-  flushModelsWrite,
-  modelsJsonApiId,
+  migrateLegacyModelsJson,
   readModelsJson,
   patchModelsJson,
   modelsJsonUnreadable,
 } from "./sync";
+import {
+  createLlamaLinkProvider,
+  clearCatalogStash,
+  filterExposed,
+  resolveApiIds,
+  stashCatalogs,
+} from "./provider";
 import {
   SAMPLING_KEYS,
   exposedLevels,
@@ -70,6 +75,7 @@ import {
   type ServerMode,
   type ServerConfig,
   type ModelsResponse,
+  type ModelsDataProperty,
 } from "./server";
 
 // ── Thinking Template Support ─────────────────────────────────────────
@@ -79,7 +85,7 @@ import {
 // ── Config Resolution ─────────────────────────────────────────────────
 // Settings loading, server resolution, per-server auth: server.ts.
 // Metadata store + lazy /props discovery: metadata.ts.
-// models.json sync: sync.ts.
+// models.json legacy migration + sampling overrides: sync.ts.
 
 // Dedup for the "llama" status-bar slot. Watcher polls fire faster than
 // the displayed string changes, so redundant setStatus calls (and the
@@ -91,40 +97,62 @@ function setLlamaStatus(ctx: ExtensionContext, value: string | undefined): void 
   try { ctx.ui.setStatus("llama", value); } catch { /* stale context */ }
 }
 
+// ── Native provider registration ────────────────────────────────────────
+
+// Registered providers and the URL each was registered under. Session start
+// re-runs this, so a server added, removed, or moved in settings needs no
+// /reload (re-registering replaces the old instance).
+const registeredProviders = new Map<string, string>();
+
+function reconcileProviders(pi: ExtensionAPI): void {
+  const live = resolveServers();
+  for (const server of live) {
+    const baseUrl = server.url + "/v1";
+    if (registeredProviders.get(server.id) !== baseUrl) {
+      pi.registerProvider(createLlamaLinkProvider(server));
+      registeredProviders.set(server.id, baseUrl);
+    }
+  }
+  for (const id of [...registeredProviders.keys()]) {
+    if (!live.some((s) => s.id === id)) {
+      pi.unregisterProvider(id);
+      registeredProviders.delete(id);
+    }
+  }
+}
+
 // ── Switching Pi's current model to a server model ─────────────────
 
 /**
  * Point Pi's current model at a model on this server (no-op when it is
- * already current). models.json is read at pi startup — if the model isn't
- * in it yet (e.g. just registered on the server) sync + flush first, then
- * refresh the registry (re-reads models.json, no /reload needed) and
- * switch. Returns false when the switch did not happen.
+ * already current). The native provider's catalog is refreshed first —
+ * consuming a stashed /models fetch when one is fresh, else fetching — and
+ * the model is selected from the registry: no /reload needed. `allModels`
+ * is the server's full live list, which the alias resolution must run over
+ * (an alias is only the pi id when unclaimed by a sibling model). Returns
+ * false when the switch did not happen.
  */
 async function switchPiModel(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   server: ServerConfig,
   m: { id: string; aliases?: string[] },
+  allModels: ModelsDataProperty[],
 ): Promise<boolean> {
   const current = ctx.model;
   if (current && (current as any).provider === server.id && matchModel(m, current.id)) {
     return true;
   }
 
-  let apiId = modelsJsonApiId(server.id, m);
+  const apiId = resolveApiIds(filterExposed(allModels)).get(m.id);
   if (!apiId) {
-    await syncToModelsJson().catch(() => {});
-    flushModelsWrite();
-    apiId = modelsJsonApiId(server.id, m);
-  }
-  if (!apiId) {
-    ctx.ui.notify(`${m.aliases?.[0] || m.id} missing from models.json — the sync did not get it from the server`, "error");
+    ctx.ui.notify(`${m.aliases?.[0] || m.id} not in the server's model list`, "error");
     return false;
   }
   await ctx.modelRegistry.refresh({ providers: [server.id] }).catch(() => {});
   const model = ctx.modelRegistry.find(server.id, apiId);
   if (!model) {
-    ctx.ui.notify(`${apiId} is in models.json but not in the model registry — /reload re-reads models.json`, "error");
+    ctx.ui.notify(`${apiId} is not in the model registry — is ${server.name} reachable?`, "error");
     return false;
   }
   const ok = await pi.setModel(model);
@@ -152,7 +180,9 @@ async function switchToLoaded(
     ctx.ui.notify(`${idOrAlias} not found on ${server.name} — current model unchanged`, "warning");
     return;
   }
-  await switchPiModel(pi, ctx, server, entry);
+  // Stash the fetch: the switch's registry refresh consumes it (one fetch)
+  stashCatalogs([{ server, ready: true, models: res.data || [], mode: detectMode(res) }]);
+  await switchPiModel(pi, ctx, server, entry, res.data || []);
 }
 
 // ── Unload Command ────────────────────────────────────────────────────
@@ -317,9 +347,10 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
 
   // Opening the picker is the moment a user wants a model available, so this is
   // where a refresh belongs: a model added to a server since the session started
-  // becomes loadable and switchable (there is no manual sync command).
-  await syncToModelsJson(info).catch(() => {});
-  flushModelsWrite();
+  // becomes loadable and switchable (there is no manual sync command). The
+  // picker's fetch is stashed — the refresh consumes it instead of re-fetching.
+  stashCatalogs(info);
+  await ctx.modelRegistry.refresh({ providers: [server.id] }).catch(() => {});
 
   const inspector = new ModelInspector(server);
   let models = (await inspector.list()).filter((m) => !isAutoExposedCacheEntry(m));
@@ -513,7 +544,7 @@ async function autoSwitchToLoaded(
     ctx.ui.notify(`${PROVIDER_NAME}: ${target.name} no longer loaded — kept current model`, "warning");
     return;
   }
-  const ok = await switchPiModel(pi, ctx, freshServer.server, freshTarget);
+  const ok = await switchPiModel(pi, ctx, freshServer.server, freshTarget, freshServer.models);
   if (ok) {
     const label = freshTarget.aliases?.[0] || freshTarget.id;
     ctx.ui.notify(
@@ -617,27 +648,22 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
     return;
   }
 
-  let config = readModelsJson();
-  let entries: any[] = config.providers[providerId]?.models || [];
-  if (entries.length === 0 && !modelsJsonUnreadable()) {
-    // Self-heal like the model-switch paths do: sync the provider, then re-read
-    await syncToModelsJson().catch(() => {});
-    flushModelsWrite();
-    config = readModelsJson();
-    entries = config.providers[providerId]?.models || [];
-  }
-  if (entries.length === 0 || modelsJsonUnreadable()) {
+  // The catalog lives in the model registry (native provider): refresh it —
+  // consuming a stashed fetch when one is fresh — and list from there.
+  await ctx.modelRegistry.refresh({ providers: [providerId] }).catch(() => {});
+  const entries = ctx.modelRegistry
+    .getAll()
+    .filter((m) => (m as any).provider === providerId);
+  if (entries.length === 0) {
     ctx.ui.notify(
-      modelsJsonUnreadable()
-        ? "models.json could not be parsed — fix it before tuning sampling"
-        : `no ${PROVIDER_NAME} model in models.json — the servers reported nothing to sync`,
+      `no ${PROVIDER_NAME} model in the model registry — is the server reachable?`,
       "error",
     );
     return;
   }
 
   // The composed model carries thinkingLevelMap/reasoning, which is what
-  // decides the levels pi can use; fall back to the models.json entry
+  // decides the levels pi can use
   let modelId = current.id;
   if (entries.length > 1) {
     const ids = [current.id, ...entries.filter((e) => e.id !== current.id).map((e) => e.id)];
@@ -645,10 +671,9 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
     if (!choice || !ids.includes(choice)) return;
     modelId = choice;
   }
-  const model =
-    ctx.modelRegistry.find(providerId, modelId) ?? entries.find((e) => e.id === modelId);
+  const model = ctx.modelRegistry.find(providerId, modelId);
   if (!model) {
-    ctx.ui.notify(`${modelId} is not in the model registry — /reload re-reads models.json`, "error");
+    ctx.ui.notify(`${modelId} is not in the model registry — is the server reachable?`, "error");
     return;
   }
 
@@ -789,6 +814,15 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
 }
 
 export default function llamaLinkExtension(pi: ExtensionAPI) {
+  // One-time migration to native providers: must run before the providers
+  // register (a leftover models.json models[] entry would shadow the live
+  // catalog).
+  for (const note of migrateLegacyModelsJson()) {
+    console.warn(`[llama-link] ${note}`);
+  }
+  // Register one native provider per configured server
+  reconcileProviders(pi);
+
   pi.registerCommand("llama-model", {
     description: `${PROVIDER_NAME} status indicator`,
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
@@ -819,9 +853,16 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event: any, ctx: ExtensionContext) => {
     try {
-      // One /models fetch per server, shared by sync and the loaded-model notice
+      // Settings may have changed since load — (re)register providers so a
+      // server added, removed, or moved needs no /reload
+      reconcileProviders(pi);
+      // One /models fetch per server, shared by the provider refresh and the
+      // loaded-model notice
       const serverInfo = await gatherServers();
-      await syncToModelsJson(serverInfo, (v) => setLlamaStatus(ctx, v));
+      stashCatalogs(serverInfo);
+      await ctx.modelRegistry
+        .refresh({ providers: serverInfo.map((s) => s.server.id) })
+        .catch(() => {});
       await announceLoadedModels(serverInfo, ctx, pi);
     } catch {}
   });
@@ -835,8 +876,7 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
   pi.on("session_shutdown", async () => {
     stopInflightWatch();
     stopPrefillWatch();
-    // Flush pending debounced writes before clearing
-    flushModelsWrite();
+    clearCatalogStash();
     flushMetadataWrite();
     clearCaches();
     resetDiscoveryState();
@@ -936,7 +976,9 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
       },
       onStatus: (s) => setLlamaStatus(ctx, s),
       onUpdated: () => {
-        void syncToModelsJson(undefined, (v) => setLlamaStatus(ctx, v)).catch(() => {});
+        // Rebuild the catalog in the registry so the new overlay (thinking
+        // levels, context size) is picked up on the next switch
+        void ctx.modelRegistry.refresh({ providers: [provider] }).catch(() => {});
       },
     });
   });

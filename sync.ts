@@ -1,32 +1,14 @@
 /**
- * sync.ts — keep ~/.pi/agent/models.json in sync with the running
- * llama.cpp servers: alias-based ids, context sizes, capabilities, and the
- * persisted metadata overlay applied per model.
+ * sync.ts — models.json: the one-time legacy migration plus the reader /
+ * writer used by the /llama-sampling editor (modelOverrides is the only
+ * llama-owned models.json content left).
  *
- * Model construction lives in provider.ts (buildModels, resolveApiIds,
- * filterExposed) — pure, shared with the native provider.
- *
- * Writes are debounced (1s) and flushed on session shutdown; a successful
- * sync raises a short-lived status notification ("✓ models synced").
+ * Model catalogs no longer live in models.json — the native provider
+ * (provider.ts) owns them in memory, persisted by pi to models-store.json.
  */
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import {
-  gatherServers,
-  resolveServers,
-  resolveApiKey,
-  hasStoredCredential,
-  PROVIDER_IDS,
-  type ServerInfo,
-} from "./server";
-import {
-  loadMetadataOverlay,
-  saveMetadataOverlay,
-  cleanupStaleMetadata,
-  migrateMetadataKeys,
-} from "./metadata";
-import { sameSampling } from "./sampling";
-import { buildModels, resolveApiIds, filterExposed } from "./provider";
+import { PROVIDER_IDS } from "./server";
 import { atomicWrite, agentDir } from "./ext-settings";
 
 const MODELS_JSON = join(agentDir(), "models.json");
@@ -79,13 +61,11 @@ export function readModelsJson(): ModelsJson {
 }
 
 /**
- * Read-modify-write models.json outside the sync path (the /llama-sampling
- * editor). A pending debounced sync write is flushed first so the two writers
- * cannot clobber each other; the file is only touched when `mutate` reports a
- * change.
+ * Read-modify-write models.json (the /llama-sampling editor's modelOverrides
+ * path). The file is only touched when `mutate` reports a change; an
+ * existing but unparsable file is refused.
  */
 export function patchModelsJson(mutate: (config: ModelsJson) => boolean): boolean {
-  flushModelsWrite();
   const config = loadModelsJson();
   if (modelsJsonParseFailed) return false;
   if (!mutate(config)) return false;
@@ -94,149 +74,50 @@ export function patchModelsJson(mutate: (config: ModelsJson) => boolean): boolea
 }
 
 /**
- * The models.json id under which a server model is exposed (entry id must
- * be the real id or one of its aliases), or undefined when the provider or
- * model isn't in the file yet.
+ * One-time migration to native providers: remove the llama.cpp provider
+ * blocks that llama-link used to sync into models.json. Leftover models[]
+ * entries would shadow the live catalog (pi composes models.json over the
+ * dynamic catalog by model id), so the key must go.
+ *
+ * User-owned provider keys (modelOverrides, headers, compat, name) are kept:
+ * the block is slimmed to those, otherwise deleted. An existing but
+ * unparsable file is left untouched. Idempotent. Returns one human-readable
+ * note per change, for logging at load.
  */
-export function modelsJsonApiId(
-  providerId: string,
-  m: { id: string; aliases?: string[] },
-): string | undefined {
-  const models = loadModelsJson().providers[providerId]?.models || [];
-  const entry = models.find(
-    (e: any) => e.id === m.id || (m.aliases?.includes(e.id) ?? false),
-  );
-  return entry?.id;
-}
-
-export function modelsChanged(
-  existing: any[],
-  incoming: Array<Record<string, any>>,
-): boolean {
-  if (existing.length !== incoming.length) return true;
-  const existingMap = new Map(existing.map((m: any) => [m.id, m]));
-  for (const m of incoming) {
-    const match = existingMap.get(m.id);
-    if (!match) return true;
-    // Legacy entries carried a redundant name field — strip it on rewrite
-    if (match.name !== undefined) return true;
-    if (match.contextWindow !== m.contextWindow) return true;
-    if (Boolean(m.reasoning) !== Boolean(match.reasoning)) return true;
-    if ((match.input || []).join(",") !== m.input.join(",")) return true;
-    if (!sameSampling(match, m)) return true;
-  }
-  return false;
-}
-
-// ── Debounced write + notify ────────────────────────────────────────────
-
-let modelsWriteTimer: NodeJS.Timeout | null = null;
-let pendingModelsStr: string | null = null;
-let pendingModelsNotify: ((value: string | undefined) => void) | null = null;
-let pendingUnknownContext = 0;
-let syncNotifyTimer: NodeJS.Timeout | null = null;
-const SYNC_NOTIFY_DURATION = 3000;
-
-/** Write the pending models.json immediately (session shutdown, tests). */
-export function flushModelsWrite(): void {
-  if (modelsWriteTimer) { clearTimeout(modelsWriteTimer); modelsWriteTimer = null; }
-  if (!pendingModelsStr) return;
-  atomicWrite(MODELS_JSON, pendingModelsStr);
-  pendingModelsStr = null;
-  const notify = pendingModelsNotify;
-  pendingModelsNotify = null;
-  const unknown = pendingUnknownContext;
-  pendingUnknownContext = 0;
-  if (notify) {
-    if (syncNotifyTimer) clearTimeout(syncNotifyTimer);
-    notify(
-      `✓ models synced${unknown ? ` · context size unknown for ${unknown}` : ""} -- /reload to use`,
-    );
-    syncNotifyTimer = setTimeout(() => {
-      notify(undefined);
-      syncNotifyTimer = null;
-    }, SYNC_NOTIFY_DURATION);
-  }
-}
-
-export async function syncToModelsJson(
-  serverInfo?: ServerInfo[],
-  setStatus?: (value: string | undefined) => void,
-): Promise<boolean> {
-  const info = serverInfo ?? (await gatherServers());
+export function migrateLegacyModelsJson(): string[] {
+  const notes: string[] = [];
+  if (!existsSync(MODELS_JSON)) return notes;
   const config = loadModelsJson();
-  if (modelsJsonParseFailed) return false; // refuse to overwrite what we can't read
-  const overlay = loadMetadataOverlay();
-  let overlayDirty = false;
+  if (
+    modelsJsonParseFailed ||
+    !config ||
+    typeof config !== "object" ||
+    !config.providers
+  ) {
+    return [
+      "models.json could not be parsed — left untouched; remove the llama provider block manually",
+    ];
+  }
   let wrote = false;
-  const validModels = new Map<string, Set<string>>();
-
-  for (const { server, ready, models } of info) {
-    if (!ready) continue;
-
-    // Filter out auto-exposed HF cache entries (undefined models)
-    const filteredModels = filterExposed(models);
-    if (filteredModels.length === 0) continue;
-
-    // Use each model's alias as its Pi id when available (llama.cpp accepts
-    // the alias in every request), falling back to the real id.
-    const apiIds = resolveApiIds(filteredModels);
-    validModels.set(server.id, new Set(apiIds.values()));
-
-    // Re-key persisted metadata from real ids to alias ids so overrides
-    // survive before the overlay is applied to the built models
-    if (migrateMetadataKeys(overlay, server.id, apiIds)) overlayDirty = true;
-
-    const existing = config.providers[server.id]?.models || [];
-    const modelsWithOverlay = buildModels(server.id, filteredModels, apiIds, overlay, existing);
-
-    // A changed server URL (e.g. a new port) rewrites the provider even when
-    // the model list is unchanged — modelsChanged alone would keep the old
-    // baseUrl in models.json until something else drifted.
-    const baseUrl = server.url + "/v1";
-    const baseUrlStale = config.providers[server.id]?.baseUrl !== baseUrl;
-
-    if (!baseUrlStale && !modelsChanged(existing, modelsWithOverlay)) continue;
-
-    // Spread the existing provider so user-owned provider keys (modelOverrides,
-    // headers, compat, ...) survive a rewrite of the ones llama-link owns
-    const providerCfg: Record<string, any> = { ...config.providers[server.id] };
-    // pi resolves a stored auth.json credential (exact provider id) before any
-    // models.json apiKey, so when one exists the field is dropped — auth.json
-    // stays the single source of truth. Without a credential the placeholder
-    // (or a fallback key) keeps the provider registered and usable.
-    if (hasStoredCredential(server.id)) delete providerCfg.apiKey;
-    else providerCfg.apiKey = resolveApiKey(server.id);
-
-    config.providers[server.id] = {
-      ...providerCfg,
-      baseUrl,
-      api: "openai-completions",
-      models: modelsWithOverlay.map(m => ({ ...m, reasoning: m.reasoning ?? false })),
-    };
-    pendingUnknownContext += modelsWithOverlay.filter((m: any) => m.contextWindow === undefined).length;
+  for (const id of PROVIDER_IDS) {
+    const providerCfg = config.providers[id];
+    if (!providerCfg || typeof providerCfg !== "object") continue;
+    const userOwned = Object.keys(providerCfg).filter(
+      (k) => !["models", "apiKey", "baseUrl", "api"].includes(k),
+    );
+    if (userOwned.length > 0) {
+      config.providers[id] = Object.fromEntries(
+        Object.entries(providerCfg).filter(([k]) => userOwned.includes(k)),
+      );
+      notes.push(
+        `${id}: dropped the synced models[]/credentials, kept user keys (${userOwned.join(", ")})`,
+      );
+    } else {
+      delete config.providers[id];
+      notes.push(`${id}: removed the legacy provider block`);
+    }
     wrote = true;
   }
-
-  const resolvedIds = new Set(resolveServers().map(s => s.id));
-  for (const key of Object.keys(config.providers)) {
-    if (!PROVIDER_IDS.includes(key)) continue;
-    if (resolvedIds.has(key)) continue;
-    delete config.providers[key];
-    wrote = true;
-  }
-
-  if (wrote) {
-    if (modelsWriteTimer) clearTimeout(modelsWriteTimer);
-    pendingModelsStr = JSON.stringify(config, null, 2) + "\n";
-    pendingModelsNotify = setStatus ?? null;
-    modelsWriteTimer = setTimeout(flushModelsWrite, 1000);
-  }
-
-  if (overlayDirty) saveMetadataOverlay(overlay);
-
-  // Prune metadata for removed/renamed models (only for reachable servers)
-  cleanupStaleMetadata(overlay, validModels, info.filter((s) => s.ready).map((s) => s.server.id));
-
-  return wrote;
+  if (wrote) atomicWrite(MODELS_JSON, JSON.stringify(config, null, 2) + "\n");
+  return notes;
 }

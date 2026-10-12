@@ -1,17 +1,43 @@
 /**
- * provider.ts — the pure model builder: turn one server's live model list
- * into pi model-config records.
+ * provider.ts — the model builder and the native provider.
  *
- * No I/O — the metadata overlay and the previous catalog (models.json today,
- * pi's stored catalog later) are passed in, so the builder is fixture-
- * testable and reusable by both the models.json sync and the native provider.
+ * The builder (buildModels, resolveApiIds, filterExposed) turns one
+ * server's live model list into pi model records. It is pure — the
+ * metadata overlay and the previous catalog (pi's stored catalog) are
+ * passed in — so it is fixture-testable.
+ *
+ * The native provider (pi ≥ 0.81.0) wraps the builder: pi registers it
+ * once and calls refreshModels() on registry refreshes; the result is
+ * persisted to models-store.json, which pi owns.
  */
 import {
+  type ApiKeyCredential,
+  type Model,
+  type Provider,
+  type ProviderStreamOptions,
+  type RefreshModelsContext,
+} from "@earendil-works/pi-ai";
+import { stream, streamSimple } from "@earendil-works/pi-ai/compat";
+import {
+  API_KEY_PLACEHOLDER,
+  detectMode,
   isAutoExposedCacheEntry,
+  resolveApiKey,
   resolveContextSize,
+  resolveServers,
+  rpc,
   type ModelsDataProperty,
+  type ModelsResponse,
+  type ServerConfig,
+  type ServerInfo,
 } from "./server";
-import { applyMetadataOverlay, type ModelMetadata } from "./metadata";
+import {
+  applyMetadataOverlay,
+  loadMetadataOverlay,
+  migrateMetadataKeys,
+  saveMetadataOverlay,
+  type ModelMetadata,
+} from "./metadata";
 import { carrySamplingFields } from "./sampling";
 
 /**
@@ -97,4 +123,143 @@ export function buildModels(
 /** Drop auto-exposed HF cache entries (undefined models) from a live list. */
 export function filterExposed(models: ModelsDataProperty[]): ModelsDataProperty[] {
   return models.filter((m) => !isAutoExposedCacheEntry(m));
+}
+
+// ── Catalog stash ───────────────────────────────────────────────────────
+//
+// Extension-side /models fetches (session start, the load picker, a switch)
+// stash their result here; a provider refresh consumes the stash instead of
+// re-fetching. One-shot: a refresh with no stashed entry fetches fresh.
+// This is what keeps every path at one fetch per server.
+
+const catalogStash = new Map<string, ServerInfo>();
+
+export function stashCatalogs(infos: ServerInfo[]): void {
+  for (const info of infos) catalogStash.set(info.server.id, info);
+}
+
+export function clearCatalogStash(): void {
+  catalogStash.clear();
+}
+
+function consumeStash(serverId: string): ServerInfo | undefined {
+  const info = catalogStash.get(serverId);
+  if (info) catalogStash.delete(serverId);
+  return info;
+}
+
+/** One /models fetch for a single server (one gatherServers() entry). */
+async function fetchServerInfo(server: ServerConfig): Promise<ServerInfo> {
+  try {
+    const res = await rpc<ModelsResponse>(server, "/models");
+    return { server, ready: true, models: res.data || [], mode: detectMode(res) };
+  } catch {
+    return { server, ready: false, models: [] };
+  }
+}
+
+/** The server's current config — the URL may have moved since registration. */
+function liveServer(serverId: string): ServerConfig | undefined {
+  return resolveServers().find((s) => s.id === serverId);
+}
+
+// ── Native provider ─────────────────────────────────────────────────────
+
+/** Complete a BuiltModel record into a pi Model for this server. */
+function toPiModel(server: ServerConfig, m: BuiltModel): Model<"openai-completions"> {
+  return {
+    ...m,
+    name: m.id,
+    api: "openai-completions",
+    provider: server.id,
+    baseUrl: server.url + "/v1",
+  } as Model<"openai-completions">;
+}
+
+/**
+ * Native provider for one configured llama.cpp server. The catalog is
+ * built in memory (live /models + the llama-metadata.json overlay) and
+ * published through pi's refresh; pi persists it to models-store.json.
+ *
+ * Auth has no login flow: the server is configured via settings-ext.json
+ * (env overrides), and auth.json, when present, supplies the key. The
+ * effective baseUrl is re-read from the live config on every resolve, so
+ * a moved server needs no re-registration.
+ */
+export function createLlamaLinkProvider(server: ServerConfig): Provider<"openai-completions"> {
+  let models: Model<"openai-completions">[] = [];
+
+  return {
+    id: server.id,
+    name: server.name,
+    baseUrl: server.url + "/v1",
+    auth: {
+      apiKey: {
+        name: `${server.name} server`,
+        // No credential (or a vanished server) means the provider is not
+        // usable — models stay registered, requests will fail with a clear
+        // error.
+        check: async ({ credential }: { credential?: ApiKeyCredential }) =>
+          liveServer(server.id)
+            ? {
+                type: "api_key",
+                source: credential?.key ? "stored credential" : "settings",
+              }
+            : undefined,
+        resolve: async ({ credential }: { credential?: ApiKeyCredential }) => {
+          const live = liveServer(server.id);
+          if (!live) return undefined;
+          // pi's stored credential → auth.json key (with cross-provider
+          // fallback) → "local": the built-in llama.cpp convention for a
+          // keyless server
+          const stored = resolveApiKey(server.id);
+          const apiKey =
+            credential?.key ?? (stored !== API_KEY_PLACEHOLDER ? stored : "local");
+          return {
+            auth: { apiKey, baseUrl: live.url + "/v1" },
+            source: credential?.key ? "stored credential" : "settings",
+          };
+        },
+      },
+    },
+    getModels: () => models,
+    stream: (model, context, options) =>
+      stream(model, context, options as ProviderStreamOptions | undefined),
+    streamSimple: (model, context, options) => streamSimple(model, context, options),
+    refreshModels: async (context: RefreshModelsContext) => {
+      const live = liveServer(server.id);
+
+      // Stored catalog first: pi's models-store.json outlives the session,
+      // so a down server keeps its last known models (pi does this for the
+      // built-in provider too).
+      let restored: Model<"openai-completions">[] = [];
+      if (context.stored) {
+        restored = context.stored.models
+          .filter((m) => m.provider === server.id && m.api === "openai-completions")
+          .map((m) => m as Model<"openai-completions">);
+        if (!(await context.publish({ update: () => { models = restored; } }))) return;
+      }
+
+      if (!context.allowNetwork || context.signal.aborted || !live) return;
+
+      const info = consumeStash(server.id) ?? (await fetchServerInfo(live));
+      if (context.signal.aborted || !info.ready) return;
+
+      const overlay = loadMetadataOverlay();
+      const filtered = filterExposed(info.models);
+      const apiIds = resolveApiIds(filtered);
+      if (migrateMetadataKeys(overlay, server.id, apiIds)) saveMetadataOverlay(overlay);
+      const built = buildModels(server.id, filtered, apiIds, overlay, restored).map((m) =>
+        toPiModel(live, m),
+      );
+
+      // Unchanged catalog: the restored one is already live — no write.
+      if (JSON.stringify(built) === JSON.stringify(restored)) return;
+
+      await context.publish({
+        persist: { models: built, checkedAt: Date.now() },
+        update: () => { models = built; },
+      });
+    },
+  };
 }
