@@ -1,8 +1,11 @@
 # llama-link
 
-Llama.cpp server integration link, model load/unload, and `models.json` sync for Pi.
+Llama.cpp server integration: model load/unload, per-model thinking + sampling
+tuning, live progress. Models are served to Pi through a **native provider**
+per server (the same mechanism Pi's built-in `llama.cpp` extension uses) — this
+extension never writes `~/.pi/agent/models.json`.
 
-Requires Pi ≥ 0.80.6 (uses the `max` thinking tier).
+Requires Pi ≥ 0.81.0 (`registerNativeProvider`, first tag v0.81.0).
 
 ## Commands
 
@@ -12,7 +15,7 @@ Requires Pi ≥ 0.80.6 (uses the `max` thinking tier).
 | `/llama-unload` | Unload the current model if it's from a llama.cpp provider |
 | `/llama-load` | Open model picker to load a model (router mode); Pi's current model switches to it |
 | `/llama-load <id>` | Load a specific model by ID (router mode); Pi's current model switches to it |
-| `/llama-sampling` | Tune generation sampling per thinking level (writes `models.json` `modelOverrides`) |
+| `/llama-sampling` | Tune generation sampling per thinking level (stored in `llama-metadata.json`, applied to the session) |
 | `/llama-version` | Print `llama-server --version` output |
 
 ## Servers
@@ -43,6 +46,55 @@ Priority order: `LLAMA_SERVER_URL` env → `serverUrl` setting → `127.0.0.1:99
 
 Loading is all-or-nothing: pi auto-scans `~/.pi/agent/extensions/`, so to silence the extension move its folder out (e.g. `llama-link.disabled`) and `/reload`, or run `pi --no-extensions`.
 
+## Model Catalog (native provider)
+
+Each configured server registers one pi **native provider** (`provider.ts`)
+whose model objects are built in memory from live server state +
+`llama-metadata.json`. Pi persists the built catalog to its own
+`models-store.json` cache — this extension never touches that file.
+
+**`refreshModels` cycle**: restore Pi's stored catalog → (if the server
+answers) fetch `/models` once → build model records (alias ids, context
+size, thinking support, sampling tuning baked in, cost 0,
+`api: "openai-completions"`) → diff against the restored one → publish
+(`persist` + `update`) only when something changed. Extension-side `/models`
+fetches (session start, load picker, switches) are stashed in module state so
+a provider refresh *consumes* the stash instead of re-fetching: **one
+`/models` fetch per server per cycle, zero API calls while pi is idle.**
+
+- **Server down / offline**: Pi's stored catalog is restored as-is, no
+  network, no write — a down server keeps its last known models (the same
+  behavior Pi's built-in provider has).
+- **Pi's offline mode (`PI_OFFLINE=1`)**: Pi registers providers without
+  network, but the extension's own session-start probe still runs (it is
+  extension code, not a provider refresh) and stashes the catalog; the
+  provider's refresh consumes the stash and publishes — so with the server
+  reachable, a fresh session rebuilds Pi's catalog cache even under
+  `PI_OFFLINE=1`. Only a *truly* unreachable server with no stored catalog
+  shows an empty model list, and that lasts until one online run.
+- **Registration is reconciled at `session_start`**: newly configured servers
+  register, gone ones unregister — no `/reload` needed for URL changes.
+- **Aliases as Pi ids**: a model's first alias is its id when present
+  (e.g. `Qwen3.8-27B` instead of `Qwen3.8-27B-Q4_K_XL`); llama.cpp resolves
+  aliases on every endpoint, and real ids stay reserved. `llama-metadata.json`
+  is re-keyed from old real ids to alias ids on refresh, so thinking/sampling
+  overrides survive a rename.
+- **Context size is never invented**: from `/models` status args or
+  `meta.n_ctx`/`n_ctx_train`; when the server reports none, the last size the
+  stored catalog recorded is kept; with none anywhere the field is left out
+  (Pi applies its own default) and `/llama-model` shows `Context: unknown`.
+- **HF-cache entries** that the server auto-exposes (undefined models like
+  `unsloth/Qwen3.6-27B-MTP-GGUF:Q4_K_XL`) are filtered out.
+- **`auth`**: `resolve` falls back to a stored Pi credential, then the
+  configured key, then `local`; `check` only verifies the URL is resolvable
+  (no network). An `auth.json` credential for the provider id always wins.
+
+**Coexistence with Pi's built-in `llama.cpp` provider**: Pi ships a built-in
+extension that registers provider id `llama.cpp` (note the dot). The ids
+differ, so both can be present at once; the built-in stays dormant unless you
+`/login llama.cpp` or set `LLAMA_BASE_URL`. This extension does not read or
+write its state.
+
 ## Inflight Progress
 
 **Zero API calls while pi is idle.** There is no persistent server connection: a per-request watcher runs only between `before_provider_request` and `after_provider_response` (llama-server sends response headers when the stream starts, so the window covers loading and prefill start). Loads triggered by *other* clients of the same server are never shown.
@@ -65,36 +117,14 @@ A live line in the status bar — the same slot as model loading — while the p
 - Requests without progress data show nothing; non-llama providers' request bodies are never modified
 - Needs pi with `provider_stream_event` (1.0.x); on older pi the flag is still injected but nothing is shown
 
-## Auto-Sync
-
-Syncs model metadata to `~/.pi/agent/models.json` whenever models are needed — there is no manual sync command:
-
-- `session_start`
-- after model metadata is (re)discovered from a server
-- when `/llama-load` opens its picker, so a model added to a server mid-session becomes loadable
-- before a model switch, when the entry the switch needs is missing from `models.json`
-- when `/llama-sampling` finds no entry for the provider
-
-- `id`, `input` (capabilities), `contextWindow`, `maxTokens` (no `name` field — Pi displays the id). `contextWindow`/`maxTokens` are omitted when neither the server nor models.json records a size.
-- Model `id` uses the model's first alias when present (e.g. `Qwen3.8-27B` instead of `Qwen3.8-27B-Q4_K_XL`). llama.cpp resolves aliases on every endpoint (`/v1/chat/completions`, `/props`, `/slots`, `/models/load|unload`), so the alias is directly usable as the request model. Real ids are always reserved; on alias collision the first model wins.
-- Persisted metadata (`llama-metadata.json`) is re-keyed from old real ids to alias ids on sync, so thinking/context overrides survive
-- Sampling config (`samplingParams`, `samplingParamsByThinkingLevel`) already on a model entry is carried into the rebuilt entry, and `modelOverrides` is spread untouched — a sync never drops tuning
-- Skips write if model list, context windows, and server URL are unchanged
-- **Nothing is rewritten without a change**: `modelsChanged()` gates a sync, `setSampling` reports no change when the value is already there or there is nothing to clear, `persistModelMetadata` skips an identical re-persist (the same `/props` answer every session), `patchExtSettings`/`loadExtSettings` skip a patch that changes nothing
-- Each server writes under its own provider key
-- `apiKey` is omitted when `auth.json` holds a credential for that provider id (pi resolves the stored credential itself, keeping auth.json the single source of truth); without one, the resolved key or `sk-placeholder` is written so the provider stays registered
-- Filters out auto-exposed HF cache entries (undefined models like `unsloth/Qwen3.6-27B-MTP-GGUF:Q4_K_XL`)
-- Removes provider entries for servers no longer configured (e.g., remote URL unset)
-- **Parse tolerance**: `models.json` is read with JSON comments and a BOM stripped (same treatment pi gives it), so a hand-annotated file is not mistaken for an empty one. When the file still cannot be parsed, every writer (`sync`, `/llama-sampling`) leaves it alone and reports the problem instead of rewriting it. Note that a write that *does* happen re-serializes the file, so hand-written comments in it are not preserved
-
 ## Session Start
 
-The `session_start` sync reuses a single `/models` fetch per server for both sync and the loaded-model notice:
+The session-start probe reuses a single `/models` fetch per server for the loaded-model notice and the auto-switch:
 
 - **Notice per loaded model**: `Llama.cpp: {model} {status} on {server}` — suffixed `— current model` when it matches the model Pi has selected
 - **Unreachable server owning the current model** → `Llama.cpp: {server} unreachable — current model {provider}/{id}` (without it the session starts on a dead model with no explanation)
 - **Auto-switch** when Pi's current llama model is *unusable* — its own server doesn't answer, or it isn't loaded there — while some reachable server has a model loaded (skipped while a load is in flight): it switches and reports `Llama.cpp: switched to {model} on {server} — {reason}`. Candidates come from **any** reachable server, so a dead local server plus a loaded remote model still switches. The pick is deterministic: a model on the current model's own server first (switching inside one server changes less than switching servers), otherwise probe order — server order as configured, then that server's own model-list order. Server state is re-probed *before* the switch: a load may have finished (minutes for big models), a model may have unloaded, or a down server may have come back since the announce, so the switch is skipped when the current model is now loaded or the candidate isn't. Headless modes (`hasUI` false) do nothing — `ctx.ui.notify` is a no-op there, and changing the model of a run nobody is watching is worse than leaving it alone
-- **Model switch plumbing** (used by both `/llama-load` and the session-start switch): `modelsJsonApiId()` (sync.ts) finds the models.json id of a server model; when the model is missing from models.json a fresh sync + flush runs first, then `ctx.modelRegistry.refresh({ providers: [id] })` re-reads models.json (no `/reload` needed) and `pi.setModel()` switches
+- **Model switch plumbing** (used by both `/llama-load` and the session-start switch): `ctx.modelRegistry.refresh({ providers: [id] })` re-runs that provider's `refreshModels` (no `/reload` needed), then `pi.setModel()` switches. Alias ids are the registry ids, so a server model is found by its alias directly.
 
 ## Thinking Support
 
@@ -111,34 +141,40 @@ DeepSeek templates gate on `thinking` in `{% if ... %}` form (never `{{ thinking
 
 `thinking_budget_tokens` is injected for a subset of levels (`low` → 512, `high` → 8192); `medium` is intentionally unmapped and falls back to the server's default budget.
 
-Discovered metadata (style + parsed tiers/aliases) is persisted to `llama-metadata.json` and applied on every model sync.
+Discovered metadata (style + parsed tiers/aliases) is persisted to `llama-metadata.json` and applied on every catalog build.
 
 ## Sampling Tuning
 
-`/llama-sampling` tunes generation sampling per thinking level. Config is written to `~/.pi/agent/models.json` under the provider's `modelOverrides` — the layer pi merges last and llama-link's own syncs never overwrite:
+`/llama-sampling` tunes generation sampling per thinking level. The tuning
+lives in `~/.pi/agent/llama-metadata.json` and is **baked into the model
+record at catalog build** — Pi's normal request path applies it, exactly as
+with any model `samplingParams`:
 
 ```json
-"providers": {
-  "llama-cpp": {
-    "modelOverrides": {
-      "Qwen3.8-27B": {
-        "samplingParams": { "temperature": 0.7 },
-        "samplingParamsByThinkingLevel": { "off": { "temperature": 0.2 }, "max": { "top_k": 20 } }
-      }
-    }
+"llama-cpp": {
+  "Qwen3.8-27B": {
+    "tuning": {
+      "samplingParams": { "temperature": 0.7 },
+      "samplingParamsByThinkingLevel": { "off": { "temperature": 0.2 }, "max": { "top_k": 20 } }
+    },
+    "sampling": { "temperature": 0.8, "top_p": 0.95, "top_k": 40, "min_p": 0.05 }
   }
 }
 ```
 
+`sampling` is the server's own values as reported by `/props` — the display
+baseline, never sent. `tuning` is the user's.
+
 ### Layers
 
-pi merges the layers per key at request time (`resolveSamplingParams`, `packages/ai/src/api/simple-options.ts`) and `Object.assign`s the result onto the request body (`openai-completions.ts:1006`):
+Per key, lowest to highest:
 
 1. **server startup values** — nothing configured → the server's own `--temperature` / `--top-k` / `--top-p` / `--min-p`. llama-link ships no defaults of its own.
-2. **flat `samplingParams`** — applies to every thinking level.
-3. **`samplingParamsByThinkingLevel[<level>]`** — wins over the flat layer for that level.
+2. **flat `tuning.samplingParams`** — applies to every thinking level.
+3. **`tuning.samplingParamsByThinkingLevel[<level>]`** — wins over the flat layer for that level.
+4. **hand-written `models.json` `modelOverrides[<id>]`** — Pi's escape hatch. Pi composes `modelOverrides` over dynamic providers *last* (after the model entry), so a hand-written override wins over the baked tuning. This is Pi's composition, not llama-link code; `/llama-sampling` shows the composed view and says when a tuning is shadowed (`(override, this level)` / `(override, all levels)` annotations, and a note when a clear/write won't take effect until the override key is removed).
 
-pi clamps the thinking level *before* the lookup (`clampThinkingLevel`), so an entry for a level the model does not expose is dead config; `/llama-sampling` offers `all levels (global)` plus the exposed ones only (`getSupportedThinkingLevels`). A `samplingParams` written directly on the `models[]` entry works as well and sits *underneath* `modelOverrides`: the UI reads and displays the combined view (`effectiveOverride`), and clearing removes the override layer only.
+pi clamps the thinking level *before* the lookup (`clampThinkingLevel`), so an entry for a level the model does not expose is dead config; `/llama-sampling` offers `all levels (global)` plus the exposed ones only (`getSupportedThinkingLevels`).
 
 ### Keys
 
@@ -149,41 +185,57 @@ pi clamps the thinking level *before* the lookup (`clampThinkingLevel`), so an e
 | `top_k` | integer ≥ 0 | `0` = full vocabulary (llama-server) |
 | `min_p` | 0..1 | `0` = off |
 
-Any other key the server accepts (`repeat_penalty`, `typical_p`, `min_keep`, `dry_*`, `grammar`, …) reaches the server as-is — the whole map is assigned onto the request body — so those are a hand-edit away; the command curates the four above.
+Any other key the server accepts (`repeat_penalty`, `typical_p`, `min_keep`, `dry_*`, `grammar`, …) reaches the server as-is — the whole map is assigned onto the request body — so those are a hand-edit to `tuning` away; the command curates the four above.
 
 ### Command flow
 
-1. **model** — picker when several llama models are synced, otherwise the current model
+1. **model** — picker when several llama models are in the registry, otherwise the current model
 2. **target** — `all levels (global)` plus the levels pi exposes for that model, each showing what it contributes: `high — own: temp 0.20`, `low — same as global`, `all levels (global) — set: temp 0.70 · top_p 0.90`
-3. **key** — the four keys, annotated with where the value comes from: `temperature = 0.20 (this level)`, `top_p = 0.90 (same as global)`, `top_k = 40 (server)`, `min_p — unset`. Inside the `all levels (global)` list the same value reads `(global)`
-4. **value** — the hint line explains the key; empty input clears that key for that target, and the prompt names what it then falls back to (`… empty removes it → server 40`)
+3. **key** — the four keys, annotated with where the value comes from: `temperature = 0.20 (override, this level)`, `top_p = 0.90 (override, all levels)`, `top_k = 20 (same as global)`, `min_p = 0.05 (server)`, `top_p — unset`. Inside the `all levels (global)` list the same value reads `(global)`
+4. **value** — the hint line explains the key; empty input clears that key for that target, and the prompt names what it then falls back to (`… empty removes it → server 40`, or `→ the models.json override (40)`)
 5. **back to the key list** — after a write the same list is shown again with fresh annotations, so temperature, top_p, top_k can be tuned in a row. Escape walks back the way pi's own selectors do — value → keys → targets → out of the command — and pi already prints `↑↓ navigate · Enter select · Esc cancel` under every list, so the command adds no nav items of its own
 
-A value that is already set in the layer being edited, or a clear where the layer owns nothing, reports where the number actually comes from instead of writing. Only exposed levels are offered: pi clamps the requested level before the lookup, so an entry for a hidden level never applies.
+A value that is already set in the layer being edited, or a clear where the
+layer owns nothing, reports where the number actually comes from instead of
+writing.
 
-The write goes through `patchModelsJson` (flush the debounced sync write → read → mutate → atomic write). Only the two sampling keys inside `modelOverrides[<id>]` are touched; an override entry is removed when it becomes completely empty, and one that still holds other settings (`contextWindow`, …) is kept. The command refuses to write when `models.json` cannot be parsed.
+The edit loop works on an in-memory copy of the overlay; one debounced write
+to `llama-metadata.json` lands at the end of the command (one write per run,
+not one per key). A record left with nothing is dropped from the file.
 
-**Applying**: pi composes the `Model` object before the write, so a change to the current model is re-applied once per command run — `modelRegistry.refresh({ providers: [id] })` re-reads models.json, `pi.setModel()` re-composes the model, and the thinking level is captured and restored (pi re-derives it from settings on any switch, `agent-session.ts` `_getThinkingLevelForModelSwitch`; the switch adds one model-change entry to the transcript, however many keys were tuned). A change to another model reports that it applies when you switch.
+**Applying**: pi composes the `Model` object before the write, so a change to
+the current model is re-applied once per command run —
+`modelRegistry.refresh({ providers: [id] })` re-runs `refreshModels` (the
+tuning is re-baked into the catalog), `pi.setModel()` re-composes the model,
+and the thinking level is captured and restored (pi re-derives it from
+settings on any switch, `agent-session.ts`
+`_getThinkingLevelForModelSwitch`; the switch adds one model-change entry to
+the transcript, however many keys were tuned). A change to another model
+reports that it applies when you switch to it. Restored catalogs (server
+down / offline mode) are re-baked the same way at refresh time.
 
-**Reading it back**: `/llama-model` prints the values in effect for the active model — `Sampling [off]: temp 0.20 · top_k 40` — or, with nothing tuned, the server's own values marked `(server defaults)`, taken from the persisted `/props` metadata.
+**Reading it back**: `/llama-model` prints the values in effect for the
+active model — `Sampling [off]: temp 0.20 · top_k 40` — or, with nothing
+tuned, the server's own values marked `(server defaults)`, taken from the
+persisted `/props` metadata.
 
 ### Backend notes
 
 - **llama-server**: unset keys keep the startup config; `temperature 0` is greedy (`tools/server/server-schema.cpp:118`). Per-model startup values are reported as `/props` `default_generation_settings.params` (`tools/server/server-context.cpp:4604`), fetched by the lazy discovery as `/props?model=<id>&autoload=false` and persisted in `llama-metadata.json`. A model that has never answered `/props` shows `server values unknown`.
 - **Strata**: an absent `temperature` is greedy and `temperature=0` is not forwarded (`Strata/serve/server.py:300-301`); the sampled path takes `top_k` 1..64 (`serve/server.py:2755-2757`).
 
-
 ## Architecture
 
 **Modules**
 
-- `index.ts` — pi glue: hooks, commands, TUI (status overlay), inflight-watch lifecycle, metadata overlay + sync orchestration, model switching (`switchPiModel`/`switchToLoaded`, session-start `autoSwitchToLoaded`)
+- `index.ts` — pi glue: hooks, commands, TUI (status overlay), inflight-watch lifecycle, registration reconcile, model switching (`switchPiModel`/`switchToLoaded`, session-start `autoSwitchToLoaded`), the `/llama-sampling` UI
+- `provider.ts` — the native provider: pure model builder (alias ids, context fallback, capability overlay, tuning bake, HF-cache filtering), `refreshModels` (stored restore → stashed/fresh `/models` → diff → publish), `auth` (no-network check, credential → env → key → `local`), `stream`/`streamSimple` delegated to `@earendil-works/pi-ai/compat`, the catalog stash
 - `server.ts` — server layer: server resolution + per-server auth, `rpc()` JSON client + SSE stream parsing, endpoint helpers (`fetchSlots`/`fetchMetrics`/`fetchV1Models`/`loadModel`), `detectMode`, `resolveContextSize`, load-wait state machine (`loadModelAndWait`), cached `ModelInspector`. No pi runtime dependency.
-- `metadata.ts` — per-server:model capability metadata (thinking style, context window) persisted to `llama-metadata.json`: debounced store, key migration + stale pruning, overlay application, lazy `/props` discovery
+- `metadata.ts` — per-server:model metadata (thinking style, context window, sampling tuning) persisted to `llama-metadata.json`: debounced store, key migration + stale pruning, overlay application (baked into model records), lazy `/props` discovery
+- `models-json.ts` — read-only, pi-tolerant reader for `~/.pi/agent/models.json` (comments/BOM/trailing commas, the way pi reads it); the only use is the hand-written `modelOverrides` layer the sampling UI shows and yields to
 - `thinking-style.ts` — pure style classification + template-derived tier exposure over /props data (no pi dependency)
 - `thinking.ts` — applies the discovered style to Pi model configs (level maps, compat kwargs) and decides `thinking_budget_tokens` injection
-- `sampling.ts` — sampling tuning: key/level vocabulary, value validation, server defaults from `/props`, exposed-level and level-clamp mirroring of pi, the effective (model entry + modelOverrides) view, `setSampling` writes + pruning, status-line formatting
-- `sync.ts` — `models.json` sync: alias-based ids (`resolveApiIds`, `modelsJsonApiId` lookup), change detection, debounced write + flush, stale-provider pruning; applies the metadata overlay per model
+- `sampling.ts` — sampling tuning: key/level vocabulary, value validation, server defaults from `/props`, exposed-level and level-clamp mirroring of pi, the composed view (`composeOverride`, `keyProvenance`), `setSampling` on metadata entries + pruning, status-line formatting
 - `watch.ts` — per-request progress watcher (auto-load): ephemeral `/models/sse` percentage updates + `/models` heartbeat as source of truth, status-bar display; all pi access via injected `WatchGlue`
 - `status.ts` — the `/llama-model` overlay: `buildStatusLines` (accepts a pre-fetched `ServerInfo[]`) + border rendering
 - `ext-settings.ts` — loads/patches the `llama-link` namespace of `settings-ext.json` (defaults merge, corrupt-file auto-backup; hosts shared `atomicWrite`)
@@ -202,7 +254,7 @@ The `/llama-model` overlay shows per-server:
 - **Active generation** (from `/slots`): active/total slots, tokens decoded, remaining
 - **Metrics** (from `/metrics`, requires `--metrics` flag): KV cache %, gen/prefill tok/s, queue depth
 - **Available models**: all registered models with status icons
-- **Sampling** (active model only): values in effect for the current thinking level, tuned or server-default, from models.json + `llama-metadata.json` — no API call
+- **Sampling** (active model only): values in effect for the current thinking level — composed from the baked tuning and any hand-written `modelOverrides` — tuned or server-default, file reads only, no API call
 
 ## Gotchas
 
@@ -212,20 +264,21 @@ The `/llama-model` overlay shows per-server:
 - **Router mode**: `/props` returns router-level info only. Status and context size come from `/models` `status.args`. Slots/metrics need `?model=X` query param.
 - **Metrics requires `--metrics`**: `/metrics` returns 501 if server started without `--metrics` flag. Gracefully degrades (shows nothing).
 - **Slots may be disabled**: `/slots` can be disabled with `--no-slots`. Gracefully degrades.
-- **Context size is never invented**: it comes from `/models` `status.args` (`--ctx-size`, `-c`, `-ctx`, `--fit-ctx`) or `meta.n_ctx`/`n_ctx_train`. When the server reports none, the last size models.json already recorded is kept; if there is none, the field is left out (Pi applies its own default) and the sync notification reports how many models have an unknown size. `/llama-model` shows `Context: unknown`.
+- **Context size is never invented**: it comes from `/models` `status.args` (`--ctx-size`, `-c`, `-ctx`, `--fit-ctx`) or `meta.n_ctx`/`n_ctx_train`. When the server reports none, the last size the stored catalog recorded is kept; if there is none, the field is left out (Pi applies its own default). `/llama-model` shows `Context: unknown`.
 - **Remote is opt-in**: no default remote URL. Must be set explicitly in `settings-ext.json` (`llama-link` namespace).
 - **Provider IDs**: both `llama-server` and `llama-cpp` are accepted for unload checks.
 - **Multi-server**: `rpc` takes a `ServerConfig`, not a global URL. All helpers are per-server.
 - **V1 models ID matching**: `/v1/models` reports real ids only (and may return full paths); match by checking if ID ends with the model id from `/models`.
-- **Aliases as Pi ids**: models.json uses each model's first alias as the id when present; `/llama-load <alias>`, status display, and `/llama-unload` all resolve aliases against the server's `/models` data.
+- **Aliases as Pi ids**: the catalog uses each model's first alias as the id when present; `/llama-load <alias>`, status display, and `/llama-unload` all resolve aliases against the server's `/models` data.
 - **Metrics parsing**: Prometheus text format — skip `#` comments, split on last space for value.
 - **Load UI**: `/llama-load` with no args shows `ctx.ui.select` picker. With an arg, loads directly.
 - **Load server**: `/llama-load` prefers the server owning the current model, but only while it answers — otherwise it falls back to the reachable ones (one → use it with a warning, several → ask). An explicit id that lives on another reachable server is loaded there instead.
 - **Switch candidates are cross-server**: the session-start offer keys on the current model being unusable (server down or model not loaded), not on which provider the loaded model belongs to.
-- **Sampling config lives in `modelOverrides`, never in `settings-ext.json`**: pi owns `settings.json` and validates `models.json` with TypeBox (`model-config.ts`), and an unknown key there invalidates the whole file — which is why `/llama-sampling` writes only the keys pi accepts, and why the extension never invents sampling defaults.
+- **Tuning lives in `llama-metadata.json`, not in `models.json`**: Pi owns `settings.json` and validates `models.json` with TypeBox (`model-config.ts`), and an unknown key there invalidates the whole file. llama-link therefore writes no `models.json` at all; `tuning` sits in the metadata file the extension already owns, and a hand-written `modelOverrides` (the sanctioned Pi escape hatch) still wins over it.
+- **Hand-written `modelOverrides` win**: Pi composes `models.json` `modelOverrides` over dynamic providers last, so an override for a tuned key shadows the tuning. `/llama-sampling` reports this instead of fighting it — removing the override key is what re-activates the tuning.
 - **Thinking level survives a live re-apply**: `pi.setModel` re-derives the level from settings (per-model default > global default > current session), so `reapplyModel` restores the session level explicitly afterwards.
 
 ## Development
 
-- Tests: `npx vitest run` — module-level tests (`thinking-style`, `thinking`, `server`, `metadata`, `sync`, `sampling`, `watch`, `status`, `ext-settings`), incl. local-HTTP integration for discovery, sync, and the inflight watcher (load phase) plus the index.ts switch glue (`session-switch.test.ts`: session-start offer, cross-server candidates, `/llama-load` server choice); the remaining pi glue is verified in a live session
+- Tests: `npx vitest run` — module-level tests (`thinking-style`, `thinking`, `server`, `metadata`, `models-json`, `sampling`, `provider`, `watch`, `status`, `ext-settings`), incl. local-HTTP integration for discovery, `refreshModels` (publish/restore/stash/re-bake), and the inflight watcher (load phase) plus the index.ts switch glue (`session-switch.test.ts`: session-start offer, cross-server candidates, `/llama-load` server choice); the remaining pi glue is verified in a live session
 - Run `pi --extension .../index.ts` and test the hooks and commands in a live session
