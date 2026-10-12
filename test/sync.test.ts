@@ -25,35 +25,6 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-describe("resolveApiIds", () => {
-  it("first alias wins, real ids always reserved", () => {
-    const ids = sync.resolveApiIds([
-      { id: "real-1", aliases: ["short-1"] },
-      { id: "real-2", aliases: ["short-2"] },
-    ]);
-    expect(ids.get("real-1")).toBe("short-1");
-    expect(ids.get("real-2")).toBe("short-2");
-  });
-
-  it("alias colliding with another model's real id → real id", () => {
-    const ids = sync.resolveApiIds([
-      { id: "a", aliases: ["b"] }, // "b" is reserved (real id of model 2)
-      { id: "b", aliases: ["c"] },
-    ]);
-    expect(ids.get("a")).toBe("a");
-    expect(ids.get("b")).toBe("c");
-  });
-
-  it("duplicate aliases: first model claims, later falls back", () => {
-    const ids = sync.resolveApiIds([
-      { id: "x", aliases: ["same"] },
-      { id: "y", aliases: ["same"] },
-    ]);
-    expect(ids.get("x")).toBe("same");
-    expect(ids.get("y")).toBe("y");
-  });
-});
-
 describe("modelsChanged", () => {
   const incoming = [{ id: "m1", contextWindow: 4096, input: ["text"], reasoning: false }];
 

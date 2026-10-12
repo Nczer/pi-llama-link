@@ -3,6 +3,9 @@
  * llama.cpp servers: alias-based ids, context sizes, capabilities, and the
  * persisted metadata overlay applied per model.
  *
+ * Model construction lives in provider.ts (buildModels, resolveApiIds,
+ * filterExposed) — pure, shared with the native provider.
+ *
  * Writes are debounced (1s) and flushed on session shutdown; a successful
  * sync raises a short-lived status notification ("✓ models synced").
  */
@@ -14,19 +17,16 @@ import {
   resolveApiKey,
   hasStoredCredential,
   PROVIDER_IDS,
-  isAutoExposedCacheEntry,
-  resolveContextSize,
   type ServerInfo,
-  type ModelsDataProperty,
 } from "./server";
 import {
   loadMetadataOverlay,
   saveMetadataOverlay,
   cleanupStaleMetadata,
   migrateMetadataKeys,
-  applyMetadataOverlay,
 } from "./metadata";
-import { carrySamplingFields, sameSampling } from "./sampling";
+import { sameSampling } from "./sampling";
+import { buildModels, resolveApiIds, filterExposed } from "./provider";
 import { atomicWrite, agentDir } from "./ext-settings";
 
 const MODELS_JSON = join(agentDir(), "models.json");
@@ -109,26 +109,6 @@ export function modelsJsonApiId(
   return entry?.id;
 }
 
-/**
- * Map each server model's real id to the id used in models.json:
- * the first alias when present and not claimed by another model,
- * otherwise the real id. llama.cpp resolves aliases on all endpoints
- * (chat completions, /props, /slots, /models/load|unload), and Pi
- * displays and requests by id — so an alias id shows the short name
- * and is directly usable as the request model.
- */
-export function resolveApiIds(models: ModelsDataProperty[]): Map<string, string> {
-  const taken = new Set(models.map((m) => m.id)); // real ids are always reserved
-  const result = new Map<string, string>();
-  for (const m of models) {
-    const alias = m.aliases?.[0];
-    const apiId = alias && !taken.has(alias) ? alias : m.id;
-    if (apiId !== m.id) taken.add(apiId);
-    result.set(m.id, apiId);
-  }
-  return result;
-}
-
 export function modelsChanged(
   existing: any[],
   incoming: Array<Record<string, any>>,
@@ -179,15 +159,6 @@ export function flushModelsWrite(): void {
   }
 }
 
-interface SyncedModel {
-  id: string;
-  input: string[];
-  contextWindow?: number;
-  maxTokens?: number;
-  reasoning: boolean;
-  cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
-}
-
 export async function syncToModelsJson(
   serverInfo?: ServerInfo[],
   setStatus?: (value: string | undefined) => void,
@@ -204,7 +175,7 @@ export async function syncToModelsJson(
     if (!ready) continue;
 
     // Filter out auto-exposed HF cache entries (undefined models)
-    const filteredModels = models.filter((m) => !isAutoExposedCacheEntry(m));
+    const filteredModels = filterExposed(models);
     if (filteredModels.length === 0) continue;
 
     // Use each model's alias as its Pi id when available (llama.cpp accepts
@@ -212,49 +183,18 @@ export async function syncToModelsJson(
     const apiIds = resolveApiIds(filteredModels);
     validModels.set(server.id, new Set(apiIds.values()));
 
+    // Re-key persisted metadata from real ids to alias ids so overrides
+    // survive before the overlay is applied to the built models
+    if (migrateMetadataKeys(overlay, server.id, apiIds)) overlayDirty = true;
+
+    const existing = config.providers[server.id]?.models || [];
+    const modelsWithOverlay = buildModels(server.id, filteredModels, apiIds, overlay, existing);
+
     // A changed server URL (e.g. a new port) rewrites the provider even when
     // the model list is unchanged — modelsChanged alone would keep the old
     // baseUrl in models.json until something else drifted.
     const baseUrl = server.url + "/v1";
     const baseUrlStale = config.providers[server.id]?.baseUrl !== baseUrl;
-
-    const modelConfigs: SyncedModel[] = filteredModels.map(m => {
-      const id = apiIds.get(m.id)!;
-      // An unreported context size stays unknown: keep what models.json already
-      // records (from an earlier read that did report one) rather than invent a
-      // number, and omit the field when nothing is known — pi then applies its
-      // own default, and the sync notification says the size was unknown
-      // instead of the file silently claiming 32768.
-      const reported = resolveContextSize(m);
-      const contextWindow =
-        reported ?? (config.providers[server.id]?.models || []).find((e: any) => e.id === id)?.contextWindow;
-      const entry: SyncedModel = {
-        id,
-        input: (m.architecture?.input_modalities || ["text"]).filter(
-          (mod) => mod === "text" || mod === "image",
-        ),
-        reasoning: false,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      };
-      if (contextWindow !== undefined) {
-        entry.contextWindow = contextWindow;
-        entry.maxTokens = contextWindow;
-      }
-      return entry;
-    });
-
-    // Re-key persisted metadata from real ids to alias ids so overrides survive
-    if (migrateMetadataKeys(overlay, server.id, apiIds)) overlayDirty = true;
-    const existing = config.providers[server.id]?.models || [];
-    const modelsWithOverlay = modelConfigs.map(m => {
-      const { id, input, contextWindow, maxTokens, cost } = m;
-      const result: any = { id, input, contextWindow, maxTokens, cost };
-      applyMetadataOverlay(result, server.id, overlay);
-      // Tuning lives in modelOverrides (pi merges it last), but a hand-written
-      // models[].samplingParams is carried across too so a sync never deletes it
-      carrySamplingFields(existing.find((e: any) => e.id === id), result);
-      return result;
-    });
 
     if (!baseUrlStale && !modelsChanged(existing, modelsWithOverlay)) continue;
 
