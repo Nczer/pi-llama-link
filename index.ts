@@ -863,20 +863,23 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
       await ctx.modelRegistry
         .refresh({ providers: serverInfo.map((s) => s.server.id) })
         .catch(() => {});
+      await announceLoadedModels(serverInfo, ctx, pi);
       // Offline guard: pi's offline mode (PI_OFFLINE=1 / --offline) skips the
       // network model discovery, so a reachable server with models still
       // yields an empty registry — say so instead of a silently missing list.
-      const registry = ctx.modelRegistry.getAll();
-      for (const s of serverInfo) {
-        const n = filterExposed(s.models).length;
-        if (s.ready && n > 0 && !registry.some((m) => (m as any).provider === s.server.id)) {
-          ctx.ui.notify(
-            `${PROVIDER_NAME}: ${s.server.name} serves ${n} model(s), none in pi's model list — pi's offline mode (PI_OFFLINE=1) disables model discovery; run pi online once to populate it`,
-            "warning",
-          );
+      // Runs last: a failure here must not swallow the switch above.
+      try {
+        const registry = ctx.modelRegistry.getAll();
+        for (const s of serverInfo) {
+          const n = filterExposed(s.models).length;
+          if (s.ready && n > 0 && !registry.some((m) => (m as any).provider === s.server.id)) {
+            ctx.ui.notify(
+              `${PROVIDER_NAME}: ${s.server.name} serves ${n} model(s), none in pi's model list — pi's offline mode (PI_OFFLINE=1) disables model discovery; run pi online once to populate it`,
+              "warning",
+            );
+          }
         }
-      }
-      await announceLoadedModels(serverInfo, ctx, pi);
+      } catch { /* no registry listing available — skip */ }
     } catch {}
   });
 
