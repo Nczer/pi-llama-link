@@ -1,10 +1,11 @@
 /**
  * metadata.ts — per-server:model capability metadata (thinking style,
- * context size), persisted to ~/.pi/agent/llama-metadata.json so overrides
- * survive model syncs.
+ * context size, sampling tuning), persisted to
+ * ~/.pi/agent/llama-metadata.json so overrides survive model rebuilds.
  *
  *  • debounced store (load/save/prune/migrate/persist)
  *  • overlay application into Pi model configs (via thinking.ts)
+ *    (thinking, context window, and the user's sampling tuning)
  *  • lazy /props discovery on the first response per model
  */
 import { readFileSync, existsSync } from "node:fs";
@@ -21,7 +22,7 @@ import {
   applyEffortThinkingSupport,
 } from "./thinking";
 import { atomicWrite, agentDir } from "./ext-settings";
-import { serverSamplingDefaults, type SamplingMap } from "./sampling";
+import { serverSamplingDefaults, type SamplingMap, type Tuning } from "./sampling";
 
 const METADATA_JSON = join(agentDir(), "llama-metadata.json");
 
@@ -38,10 +39,18 @@ export interface ModelMetadataEntry {
   /**
    * Sampling the server applies when a request does not override it
    * (/props default_generation_settings.params). Display baseline only:
-   * applyMetadataOverlay never writes it into a model config — tuning belongs
-   * to the user's modelOverrides, and unset means "ask the server".
+   * applyMetadataOverlay never writes it into a model config — the user's
+   * tuning (below) and models.json modelOverrides are what override it, and
+   * unset means "ask the server".
    */
   sampling?: SamplingMap;
+  /**
+   * The user's sampling tuning (/llama-sampling), baked into the model record
+   * at build time by applyMetadataOverlay. A hand-written models.json
+   * modelOverrides entry for the same key still wins — pi applies it after
+   * the model entry (sampling.ts documents the chain).
+   */
+  tuning?: Tuning;
 }
 
 export interface ModelMetadata {
@@ -171,6 +180,12 @@ export function applyMetadataOverlay(model: Record<string, any>, serverId: strin
   if (entry.contextWindow) {
     model.contextWindow = entry.contextWindow;
     model.maxTokens = entry.contextWindow;
+  }
+  if (entry.tuning?.samplingParams) {
+    model.samplingParams = entry.tuning.samplingParams;
+  }
+  if (entry.tuning?.samplingParamsByThinkingLevel) {
+    model.samplingParamsByThinkingLevel = entry.tuning.samplingParamsByThinkingLevel;
   }
 }
 

@@ -1,18 +1,21 @@
 /**
- * sampling.ts — the user-owned sampling layer for llama providers:
- * models.json `providers[<pid>].modelOverrides[<modelId>].samplingParams`
- * and `.samplingParamsByThinkingLevel`.
+ * sampling.ts — the user-owned sampling layer for llama providers.
  *
- * Why modelOverrides and not the model entry: pi merges modelOverrides last,
- * after every write an extension makes to the model definition
- * (provider-composer.ts applyModelOverride), so a tuning the user made can
- * never be destroyed by a model sync.
- *
- * Merge semantics (packages/ai/src/api/simple-options.ts resolveSamplingParams):
+ * The tuning lives in llama-metadata.json (`entry.tuning`); the native
+ * provider bakes it into each model record at build time (buildModels →
+ * applyMetadataOverlay), and pi's request path applies it as with any model
+ * sampling config:
  *  • flat `samplingParams` applies to every thinking level
  *  • a level entry wins over the flat value for that level
  *  • pi forwards the merged map into the request body verbatim
  *    (openai-completions.ts `Object.assign(params, samplingParams)`)
+ *
+ * A hand-written models.json `modelOverrides[<modelId>].samplingParams*`
+ * (pi's escape hatch) composes over the dynamic catalog and wins over the
+ * baked tuning — pi applies modelOverrides last (provider-composer.ts
+ * applyModelOverride), after the model entry. That is pi's composition, not
+ * request-path code here; the UI (composeOverride, keyProvenance) shows the
+ * same composed view and says when a tuning is shadowed.
  *
  * pi resolves the level entry AFTER clamping the requested level to one the
  * model exposes (packages/ai/src/models.ts clampThinkingLevel), so an entry for
@@ -40,13 +43,14 @@ export type SamplingTarget = "all" | Level;
 
 export type SamplingMap = Record<string, number>;
 
-/** The models.json keys that hold sampling config (flat and per-level). */
-export const SAMPLING_FIELDS = ["samplingParams", "samplingParamsByThinkingLevel"] as const;
-
-export interface SamplingOverride {
+/** Sampling tuning as stored in either layer (flat + per-level maps). */
+export interface Tuning {
   samplingParams?: SamplingMap;
   samplingParamsByThinkingLevel?: Record<string, SamplingMap>;
 }
+
+/** The models.json modelOverrides layer (a hand-written escape hatch). */
+export type SamplingOverride = Tuning;
 
 /**
  * Sampling defaults the server reports for this model (/props).
@@ -136,28 +140,23 @@ export function readOverride(
 }
 
 /**
- * The sampling config pi will actually see: a hand-written samplingParams on
- * the model entry, with the modelOverrides layer merged on top of it (per level
- * as well as flat). pi composes the model entry first and applies
- * modelOverrides last, so anything the UI shows or compares has to be this view.
- * Clearing through setSampling only removes the modelOverrides layer — a value
- * still present on the model entry stays, and this view is what reveals it.
+ * The sampling config the request will actually see: the baked tuning with
+ * the hand-written modelOverrides layer merged on top (per level as well as
+ * flat). pi composes the model entry (tuning baked in) first and applies
+ * modelOverrides last, so anything the UI shows or compares has to be this
+ * view. Empty containers are pruned.
  */
-export function effectiveOverride(config: any, providerId: string, modelId: string): SamplingOverride {
-  const entry = (config?.providers?.[providerId]?.models || []).find((m: any) => m.id === modelId);
-  const override = readOverride(config, providerId, modelId);
-  const out: SamplingOverride = {};
-
-  const flat = { ...(entry?.samplingParams || {}), ...(override?.samplingParams || {}) };
+export function composeOverride(override: SamplingOverride | undefined, tuning: Tuning | undefined): Tuning {
+  const out: Tuning = {};
+  const flat = { ...(tuning?.samplingParams || {}), ...(override?.samplingParams || {}) };
   if (Object.keys(flat).length) out.samplingParams = flat;
-
   const levels: Record<string, SamplingMap> = {};
   for (const level of [...new Set([
-    ...Object.keys(entry?.samplingParamsByThinkingLevel || {}),
+    ...Object.keys(tuning?.samplingParamsByThinkingLevel || {}),
     ...Object.keys(override?.samplingParamsByThinkingLevel || {}),
   ])]) {
     const map = {
-      ...(entry?.samplingParamsByThinkingLevel?.[level] || {}),
+      ...(tuning?.samplingParamsByThinkingLevel?.[level] || {}),
       ...(override?.samplingParamsByThinkingLevel?.[level] || {}),
     };
     if (Object.keys(map).length) levels[level] = map;
@@ -166,21 +165,33 @@ export function effectiveOverride(config: any, providerId: string, modelId: stri
   return out;
 }
 
-/** Where the value a level actually uses comes from. */
-export type Provenance = "level" | "global" | "server" | "unset";
+/** Where the value a level actually uses comes from (highest layer first). */
+export type Provenance = "override" | "override-global" | "level" | "global" | "server" | "unset";
+
+/** The value comes from a hand-written models.json modelOverrides entry. */
+export function isOverride(source: Provenance): boolean {
+  return source === "override" || source === "override-global";
+}
 
 export function keyProvenance(
   override: SamplingOverride | undefined,
+  tuning: Tuning | undefined,
   serverDefaults: SamplingMap | undefined,
   target: SamplingTarget,
   key: SamplingKey,
 ): { source: Provenance; value?: number } {
   if (target !== "all") {
     const own = override?.samplingParamsByThinkingLevel?.[target]?.[key];
+    if (own !== undefined) return { source: "override", value: own };
+  }
+  const oGlobal = override?.samplingParams?.[key];
+  if (oGlobal !== undefined) return { source: "override-global", value: oGlobal };
+  if (target !== "all") {
+    const own = tuning?.samplingParamsByThinkingLevel?.[target]?.[key];
     if (own !== undefined) return { source: "level", value: own };
   }
-  const global = override?.samplingParams?.[key];
-  if (global !== undefined) return { source: "global", value: global };
+  const tGlobal = tuning?.samplingParams?.[key];
+  if (tGlobal !== undefined) return { source: "global", value: tGlobal };
   const server = serverDefaults?.[key];
   if (server !== undefined) return { source: "server", value: server };
   return { source: "unset" };
@@ -192,6 +203,8 @@ export function keyProvenance(
  */
 export function formatKeyItem(target: SamplingTarget, key: SamplingKey, prov: { source: Provenance; value?: number }): string {
   switch (prov.source) {
+    case "override": return `${key} = ${num(prov.value!)} (override, this level)`;
+    case "override-global": return `${key} = ${num(prov.value!)} (override, all levels)`;
     case "level": return `${key} = ${num(prov.value!)} (this level)`;
     case "global": return target === "all"
       ? `${key} = ${num(prov.value!)} (global)`
@@ -217,86 +230,59 @@ export function formatTargetItem(target: SamplingTarget, override: SamplingOverr
 /** Values in effect for one level: server defaults, then flat, then the level entry. */
 export function effectiveSampling(
   override: SamplingOverride | undefined,
+  tuning: Tuning | undefined,
   serverDefaults: SamplingMap | undefined,
   level: Level,
 ): SamplingMap {
+  const composed = composeOverride(override, tuning);
   return {
     ...(serverDefaults || {}),
-    ...(override?.samplingParams || {}),
-    ...(override?.samplingParamsByThinkingLevel?.[level] || {}),
+    ...(composed.samplingParams || {}),
+    ...(composed.samplingParamsByThinkingLevel?.[level] || {}),
   };
 }
 
 /**
  * Set (or clear, when value === undefined) one key for one target inside a
- * models.json object. Mutates the object; returns whether anything changed.
- * Empty containers are pruned so the file never keeps dead keys.
+ * metadata model entry's `tuning`. Mutates the entry in place — the caller
+ * owns the overlay copy and persists it; returns whether anything changed
+ * (a call that changes nothing has to say so, the caller decides when to
+ * write). Empty containers are pruned so the file never keeps dead keys;
+ * sibling keys (thinking, contextWindow, the sampling display baseline) are
+ * never touched.
  */
 export function setSampling(
-  config: any,
-  providerId: string,
-  modelId: string,
+  entry: any,
   target: SamplingTarget,
   key: SamplingKey,
   value: number | undefined,
 ): boolean {
-  const provider = config.providers[providerId];
-  if (!provider) return false;
-  // Reported honestly: the caller writes models.json on a true return, so a call
-  // that changes nothing has to say so
-  const before = JSON.stringify(provider.modelOverrides?.[modelId] ?? null);
-  if (!provider.modelOverrides) provider.modelOverrides = {};
-  const entry = provider.modelOverrides[modelId] || (provider.modelOverrides[modelId] = {});
-
-  const flatKey = target === "all" ? "samplingParams" : "samplingParamsByThinkingLevel";
+  const before = JSON.stringify(entry.tuning ?? null);
   if (target === "all") {
-    const map = entry.samplingParams || (entry.samplingParams = {});
+    const tuning = entry.tuning || (entry.tuning = {});
+    const map = tuning.samplingParams || (tuning.samplingParams = {});
     if (value === undefined) delete map[key];
     else map[key] = value;
-    if (!Object.keys(map).length) delete entry.samplingParams;
+    if (!Object.keys(map).length) delete tuning.samplingParams;
   } else {
-    const levels = entry.samplingParamsByThinkingLevel || (entry.samplingParamsByThinkingLevel = {});
+    const tuning = entry.tuning || (entry.tuning = {});
+    const levels = tuning.samplingParamsByThinkingLevel || (tuning.samplingParamsByThinkingLevel = {});
     const map = levels[target] || (levels[target] = {});
     if (value === undefined) delete map[key];
     else map[key] = value;
     if (!Object.keys(map).length) delete levels[target];
-    if (!Object.keys(levels).length) delete entry.samplingParamsByThinkingLevel;
+    if (!Object.keys(levels).length) delete tuning.samplingParamsByThinkingLevel;
   }
-
-  // An override entry that has nothing left in it is noise in the file; keys
-  // the user put there for other reasons (contextWindow, ...) are never touched
-  if (Object.keys(entry).length === 0) {
-    delete provider.modelOverrides[modelId];
-    if (!Object.keys(provider.modelOverrides).length) delete provider.modelOverrides;
+  // A tuning with nothing left is noise in the file; the entry itself may
+  // still carry other keys, and those are never touched
+  if (entry.tuning && !entry.tuning.samplingParams && !entry.tuning.samplingParamsByThinkingLevel) {
+    delete entry.tuning;
   }
-  return JSON.stringify(provider.modelOverrides?.[modelId] ?? null) !== before;
+  return JSON.stringify(entry.tuning ?? null) !== before;
 }
 
 export function carriesSampling(entry: any): boolean {
   return Boolean(entry?.samplingParams || entry?.samplingParamsByThinkingLevel);
-}
-
-/** Identical sampling config in two objects (missing counts as equal to missing). */
-export function sameSampling(a: any, b: any): boolean {
-  return SAMPLING_FIELDS.every(
-    (field) => JSON.stringify(a?.[field] ?? null) === JSON.stringify(b?.[field] ?? null),
-  );
-}
-
-/**
- * Copy the sampling config a user put on a previous model entry into a rebuilt
- * one — llama-link rewrites model entries on every sync, and must not drop
- * hand-written `models[].samplingParams` on the way through.
- */
-export function carrySamplingFields(prev: any, entry: any): boolean {
-  let carried = false;
-  for (const field of SAMPLING_FIELDS) {
-    if (prev?.[field] !== undefined) {
-      entry[field] = prev[field];
-      carried = true;
-    }
-  }
-  return carried;
 }
 
 /** `temp 0.80 · top_p 0.95 · top_k 40` — llama-link's compact style. */
@@ -311,24 +297,6 @@ export function shortKey(key: SamplingKey): string {
 
 export function num(v: number): string {
   return Number.isInteger(v) ? String(v) : v.toFixed(2);
-}
-
-/** One-line summary of what is configured for a model. */
-export function describeOverride(override: SamplingOverride | undefined): string {
-  if (!carriesSampling(override)) return "server defaults";
-  const parts: string[] = [];
-  if (override?.samplingParams) {
-    const s = formatSampling(override.samplingParams);
-    if (s) parts.push(`global: ${s}`);
-  }
-  const levels = override?.samplingParamsByThinkingLevel || {};
-  for (const level of LEVELS) {
-    const map = levels[level];
-    if (!map) continue;
-    const s = formatSampling(map);
-    if (s) parts.push(`${level}: ${s}`);
-  }
-  return parts.join(" · ") || "server defaults";
 }
 
 /**
@@ -359,15 +327,19 @@ export function switchNote(
  * (re)selection would run at differs (see switchNote).
  */
 export function samplingStatusLine(
-  override: SamplingOverride | undefined,
+  effective: Tuning,
   serverDefaults: SamplingMap | undefined,
   level: Level,
   note?: string,
 ): string {
   const label = note ? `${level}${note.startsWith("←") ? " " : " · "}${note}` : level;
-  const inEffect = effectiveSampling(override, serverDefaults, level);
+  const inEffect = {
+    ...(serverDefaults || {}),
+    ...(effective.samplingParams || {}),
+    ...(effective.samplingParamsByThinkingLevel?.[level] || {}),
+  };
   const s = formatSampling(inEffect);
   if (!s) return `Sampling [${label}]: server values unknown (the model has not answered /props yet)`;
-  const tuned = carriesSampling(override) ? "" : " (server defaults)";
+  const tuned = carriesSampling(effective) ? "" : " (server defaults)";
   return `Sampling [${label}]: ${s}${tuned}`;
 }

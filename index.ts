@@ -23,13 +23,9 @@ import {
   flushMetadataWrite,
   resetDiscoveryState,
   loadMetadataOverlay,
+  saveMetadataOverlay,
 } from "./metadata";
-import {
-  migrateLegacyModelsJson,
-  readModelsJson,
-  patchModelsJson,
-  modelsJsonUnreadable,
-} from "./sync";
+import { readModelsJson } from "./models-json";
 import {
   createLlamaLinkProvider,
   clearCatalogStash,
@@ -43,13 +39,14 @@ import {
   clampLevel,
   effectiveLevel,
   switchNote,
-  effectiveOverride,
+  composeOverride,
+  readOverride,
   keyProvenance,
+  isOverride,
   formatKeyItem,
   formatTargetItem,
   setSampling,
   parseSamplingValue,
-  describeOverride,
   formatSampling,
   samplingStatusLine,
   num,
@@ -85,7 +82,7 @@ import {
 // ── Config Resolution ─────────────────────────────────────────────────
 // Settings loading, server resolution, per-server auth: server.ts.
 // Metadata store + lazy /props discovery: metadata.ts.
-// models.json legacy migration + sampling overrides: sync.ts.
+// models.json reader (hand-written modelOverrides display): models-json.ts.
 
 // Dedup for the "llama" status-bar slot. Watcher polls fire faster than
 // the displayed string changes, so redundant setStatus calls (and the
@@ -574,8 +571,10 @@ const prefillGlue: PrefillGlue = {
 };
 
 // ── Sampling Tuning ───────────────────────────────────────────────
-// The tuning itself lives in models.json modelOverrides (user-owned, pi merges
-// it last); sampling.ts owns the semantics, this is the UI and the live apply.
+// The tuning lives in llama-metadata.json (entry.tuning, baked into the model
+// record at build); a hand-written models.json modelOverrides entry wins over
+// it (pi applies modelOverrides last). sampling.ts owns the semantics, this is
+// the UI and the live apply.
 
 const SAMPLING_HINTS: Record<SamplingKey, string> = {
   temperature: "0 = greedy · 1 = neutral · higher = more random",
@@ -606,8 +605,9 @@ function piThinkingSettings(pi: ExtensionAPI): {
 function samplingLineFor(pi: ExtensionAPI, model: ProviderModelConfig | undefined): string | undefined {
   const providerId = (model as any)?.provider;
   if (!model || !PROVIDER_IDS.includes(providerId)) return undefined;
-  const override = effectiveOverride(readModelsJson(), providerId, model.id);
-  const defaults = loadMetadataOverlay()[providerId]?.[model.id]?.sampling;
+  const entry = loadMetadataOverlay()[providerId]?.[model.id];
+  const effective = composeOverride(readOverride(readModelsJson(), providerId, model.id), entry?.tuning);
+  const defaults = entry?.sampling;
   const session = pi.getThinkingLevel();
   // Requests run at the live session level (clamped to the model's exposed
   // levels); per-model/global defaults only apply when pi (re)selects the model.
@@ -616,14 +616,14 @@ function samplingLineFor(pi: ExtensionAPI, model: ProviderModelConfig | undefine
     model as Record<string, any>, providerId, model.id,
     piThinkingSettings(pi), session,
   );
-  return samplingStatusLine(override, defaults, live, switchNote(live, onSwitch, source, clampedFrom));
+  return samplingStatusLine(effective, defaults, live, switchNote(live, onSwitch, source, clampedFrom));
 }
 
 /**
- * Make a models.json sampling change take effect in this session: the Model
- * object pi holds was composed before the write, so re-read the provider and
- * select the model again. setModel re-derives the thinking level from settings,
- * so the session level is restored afterwards.
+ * Make a tuning change take effect in this session: the Model object pi holds
+ * was composed before the write, so refresh the provider (which re-bakes the
+ * tuning) and select the model again. setModel re-derives the thinking level
+ * from settings, so the session level is restored afterwards.
  */
 async function reapplyModel(
   pi: ExtensionAPI,
@@ -677,7 +677,14 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
     return;
   }
 
-  const defaults = loadMetadataOverlay()[providerId]?.[modelId]?.sampling;
+  // The edit loop works on an in-memory overlay copy (one disk write at the
+  // end); the hand-written modelOverrides layer is fixed for the session and
+  // read once.
+  const overlay = loadMetadataOverlay();
+  if (!overlay[providerId]) overlay[providerId] = {};
+  const entry = overlay[providerId][modelId] ?? (overlay[providerId][modelId] = {});
+  const defaults = entry.sampling;
+  const override = readOverride(readModelsJson(), providerId, modelId);
   const session = pi.getThinkingLevel();
   const live = clampLevel(session as Level, exposedLevels(model as Record<string, any>)) as Level;
   const { level: onSwitch, source, clampedFrom } = effectiveLevel(
@@ -698,9 +705,7 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
   // overrides it per key.
   const targets: SamplingTarget[] = ["all", ...exposedLevels(model as Record<string, any>)];
   const pickLevel = async (): Promise<SamplingTarget | undefined> => {
-    const items = targets.map((t) =>
-      formatTargetItem(t, effectiveOverride(readModelsJson(), providerId, modelId)),
-    );
+    const items = targets.map((t) => formatTargetItem(t, entry.tuning));
     const chosen = await ctx.ui.select(
       [`Sampling · ${modelId}`, `runs at ${levelNote} · server: ${serverText}`].join("\n"),
       items,
@@ -727,9 +732,8 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
 
     let backToLevels = false;
     while (!backToLevels) {
-      const override = effectiveOverride(readModelsJson(), providerId, modelId);
       const keyItems = SAMPLING_KEYS.map((key) =>
-        formatKeyItem(at, key, keyProvenance(override, defaults, at, key)),
+        formatKeyItem(at, key, keyProvenance(override, entry.tuning, defaults, at, key)),
       );
       const pick = await ctx.ui.select(
         `${modelId} · ${at === "all" ? "all levels (global)" : `${at} thinking`}`,
@@ -744,10 +748,12 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
       }
       const key = SAMPLING_KEYS[keyIndex];
       const where = `${modelId} · ${at === "all" ? "all levels" : at}`;
-      const prov = keyProvenance(override, defaults, at, key);
+      const prov = keyProvenance(override, entry.tuning, defaults, at, key);
       // What this key falls back to when the layer being edited has nothing
-      const beneath = keyProvenance(override, defaults, "all", key);
-      const beneathText = beneath.source === "global" ? `all levels ${num(beneath.value!)}`
+      const beneath = keyProvenance(override, entry.tuning, defaults, "all", key);
+      const beneathText = isOverride(beneath.source)
+        ? `the models.json override (${num(beneath.value!)})`
+        : beneath.source === "global" ? `all levels ${num(beneath.value!)}`
         : beneath.source === "server" ? `server ${num(beneath.value!)}`
         : "the server";
       const ownSource = at === "all" ? "global" : "level";
@@ -770,9 +776,11 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
         // Nothing of this layer's own to remove — say where the value comes from
         ctx.ui.notify(
           `${where} · ${key}: nothing set here — ${
-            prov.source === "global" ? `it comes from all levels (${num(prov.value!)})`
-            : prov.source === "server" ? `it is the server's own value (${num(prov.value!)})`
-            : "the server decides this one"
+            isOverride(prov.source)
+              ? `a hand-written models.json override holds this key — the tuning won't apply until it is removed there`
+              : prov.source === "global" ? `it comes from all levels (${num(prov.value!)})`
+              : prov.source === "server" ? `it is the server's own value (${num(prov.value!)})`
+              : "the server decides this one"
           }`,
           "info",
         );
@@ -784,28 +792,35 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
         continue;
       }
 
-      const changed = patchModelsJson((cfg) => setSampling(cfg, providerId, modelId, at, key, value));
+      const changed = setSampling(entry, at, key, value);
       if (!changed) {
-        ctx.ui.notify(
-          modelsJsonUnreadable()
-            ? "models.json could not be parsed — nothing written"
-            : `${where} · ${key}: no change`,
-          modelsJsonUnreadable() ? "error" : "info",
-        );
+        ctx.ui.notify(`${where} · ${key}: no change`, "info");
         continue;
       }
       dirty = true;
-      // The next iteration re-reads models.json, so the list shows the new value
-      ctx.ui.notify(`${where} · ${key} ${value === undefined ? "removed" : `= ${num(value)}`}`, "info");
+      // A fully cleared record leaves nothing to store
+      if (Object.keys(entry).length === 0) delete overlay[providerId][modelId];
+      // The next iteration recomputes from the in-memory overlay, so the list
+      // shows the new value
+      ctx.ui.notify(
+        `${where} · ${key} ${value === undefined ? "removed" : `= ${num(value)}`}${
+          isOverride(prov.source) ? " — the hand-written models.json override still wins" : ""
+        }`,
+        "info",
+      );
     }
   }
 
   if (!dirty) return;
+  saveMetadataOverlay(overlay);
   if (modelId !== current.id) {
     ctx.ui.notify(`sampling tuned for ${modelId} — applies when you switch to it`, "info");
+    flushMetadataWrite(); // the refresh below would otherwise race the debounce
     return;
   }
-  // One re-apply for the whole session of edits, not one per key
+  // One re-apply for the whole session of edits, not one per key; the
+  // refresh reads the overlay from disk, so flush the debounce first
+  flushMetadataWrite();
   const applied = await reapplyModel(pi, ctx, providerId, modelId);
   ctx.ui.notify(
     applied ? `sampling for ${modelId} applied to this session` : `sampling for ${modelId} saved; /reload to apply`,
@@ -817,9 +832,6 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
   // One-time migration to native providers: must run before the providers
   // register (a leftover models.json models[] entry would shadow the live
   // catalog).
-  for (const note of migrateLegacyModelsJson()) {
-    console.warn(`[llama-link] ${note}`);
-  }
   // Register one native provider per configured server
   reconcileProviders(pi);
 

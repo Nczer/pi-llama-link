@@ -38,7 +38,6 @@ import {
   saveMetadataOverlay,
   type ModelMetadata,
 } from "./metadata";
-import { carrySamplingFields } from "./sampling";
 
 /**
  * Map each server model's real id to the id used by pi:
@@ -68,8 +67,7 @@ export interface BuiltModel {
   maxTokens?: number;
   reasoning: boolean;
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
-  // Capability overlay (thinking levels, compat) and carried sampling
-  // fields land here.
+  // Capability overlay (thinking levels, compat, sampling tuning) lands here.
   [key: string]: any;
 }
 
@@ -81,11 +79,11 @@ export interface BuiltModel {
  * • context size: server-reported, else the value recorded in `previous`
  *   (an earlier read that reported one) — unknown stays unknown (field
  *   omitted, pi applies its own default)
- * • the capability overlay (thinking style, context override) is applied per
- *   model, keyed by the pi id — re-key the overlay with migrateMetadataKeys
- *   before calling when alias ids may have changed
- * • sampling fields are carried from `previous` so a rebuild never drops
- *   hand-written tuning
+ * • the capability overlay (thinking style, context override, sampling
+ *   tuning) is applied per model, keyed by the pi id — re-key the overlay
+ *   with migrateMetadataKeys before calling when alias ids may have changed
+ * • `previous` is read for one thing only: a context size an earlier read
+ *   reported and the server does not report again
  */
 export function buildModels(
   serverId: string,
@@ -115,7 +113,6 @@ export function buildModels(
       entry.maxTokens = contextWindow;
     }
     applyMetadataOverlay(entry, serverId, overlay);
-    carrySamplingFields(prevById.get(id), entry);
     return entry;
   });
 }
@@ -123,6 +120,33 @@ export function buildModels(
 /** Drop auto-exposed HF cache entries (undefined models) from a live list. */
 export function filterExposed(models: ModelsDataProperty[]): ModelsDataProperty[] {
   return models.filter((m) => !isAutoExposedCacheEntry(m));
+}
+
+/**
+ * Re-bake the user's sampling tuning into restored stored records. The store
+ * carries the tuning baked in at build time, but the overlay is the source of
+ * truth for that field — a tuning edited since the store was written
+ * (/llama-sampling, another session) must reach a restored catalog too, which
+ * is the only path a PI_OFFLINE=1 refresh has. Returns the input array when
+ * nothing changed (the caller compares by identity).
+ */
+function reapplyTuning(
+  models: Array<Record<string, any>>,
+  serverId: string,
+  overlay: ModelMetadata,
+): Array<Record<string, any>> {
+  let changed = false;
+  const out = models.map((m) => {
+    const tuning = overlay[serverId]?.[m.id]?.tuning;
+    const next: Record<string, any> = { ...m };
+    delete next.samplingParams;
+    delete next.samplingParamsByThinkingLevel;
+    if (tuning?.samplingParams) next.samplingParams = tuning.samplingParams;
+    if (tuning?.samplingParamsByThinkingLevel) next.samplingParamsByThinkingLevel = tuning.samplingParamsByThinkingLevel;
+    if (JSON.stringify(next) !== JSON.stringify(m)) changed = true;
+    return next;
+  });
+  return changed ? out : models;
 }
 
 // ── Catalog stash ───────────────────────────────────────────────────────
@@ -238,6 +262,14 @@ export function createLlamaLinkProvider(server: ServerConfig): Provider<"openai-
           .filter((m) => m.provider === server.id && m.api === "openai-completions")
           .map((m) => m as Model<"openai-completions">);
         if (!(await context.publish({ update: () => { models = restored; } }))) return;
+        const retuned = reapplyTuning(restored as Array<Record<string, any>>, server.id, loadMetadataOverlay());
+        if (retuned !== restored) {
+          restored = retuned as Model<"openai-completions">[];
+          await context.publish({
+            persist: { models: restored, checkedAt: Date.now() },
+            update: () => { models = restored; },
+          });
+        }
       }
 
       if (context.signal.aborted) return;

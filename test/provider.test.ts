@@ -1,14 +1,15 @@
 /**
  * provider.ts: the pure model builder (alias ids, context-size fallback
- * chain, HF-cache filtering, capability overlay, sampling carry) and the
- * native provider's refreshModels (local HTTP /models, fake publish).
+ * chain, HF-cache filtering, capability overlay, tuning bake) and the
+ * native provider's refreshModels (local HTTP /models, fake publish,
+ * restored-store tuning re-bake).
  *
  * HOME is redirected to a temp dir BEFORE importing the module: the
  * metadata path binds at module load, and refreshModels reads (and on
  * alias re-keying writes) the real metadata file.
  */
 import { describe, it, expect, afterAll, beforeAll } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import http from "node:http";
@@ -53,7 +54,7 @@ const OVERLAY: import("../metadata").ModelMetadata = {
 };
 
 const PREVIOUS: Array<Record<string, any>> = [
-  { id: "real-plain", contextWindow: 32768, maxTokens: 32768, samplingParams: { temperature: 1, top_k: 64 } },
+  { id: "real-plain", contextWindow: 32768, maxTokens: 32768 },
   { id: "qwen" },
 ];
 
@@ -210,19 +211,6 @@ describe("buildModels: capability overlay", () => {
 
   it("overlay keyed by another server does not apply", () => {
     expect(byId(build(MODELS, { "llama-cpp-remote": OVERLAY[SERVER] }), "qwen").reasoning).toBe(false);
-  });
-});
-
-// ── buildModels: sampling carry ─────────────────────────────────────────
-
-describe("buildModels: sampling carry", () => {
-  it("hand-written sampling fields survive a rebuild", () => {
-    const m = byId(build(), "real-plain");
-    expect(m.samplingParams).toEqual({ temperature: 1, top_k: 64 });
-  });
-
-  it("no previous → nothing carried", () => {
-    expect(byId(build(MODELS, OVERLAY, []), "real-plain").samplingParams).toBeUndefined();
   });
 });
 
@@ -405,6 +393,37 @@ describe("native provider: refreshModels", () => {
 
     expect(p.getModels()).toEqual(storedModels);
     expect(ctx.published.find((pub) => pub.persist)).toBeUndefined();
+  });
+
+  it("restored store gets the current metadata tuning re-baked", async () => {
+    provider.clearCatalogStash();
+    const server = { id: "llama-cpp-remote", name: "Gone", url: "http://127.0.0.1:1" };
+    const p = provider.createLlamaLinkProvider(server);
+    const storedModels = [
+      {
+        id: "m1", name: "m1", provider: "llama-cpp-remote", api: "openai-completions",
+        baseUrl: "http://127.0.0.1:1/v1", input: ["text"], reasoning: false,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        samplingParams: { temperature: 0.9 }, // the tuning as baked when the store was written
+      },
+    ];
+    const metaFile = join(home, ".pi", "agent", "llama-metadata.json");
+    try {
+      // The overlay is the source of truth for the tuning: it was edited
+      // after the store was written, and a vanished server has no fetch path
+      writeFileSync(metaFile, JSON.stringify({
+        "llama-cpp-remote": { m1: { tuning: { samplingParams: { temperature: 0.3 } } } },
+      }));
+      const ctx = makeContext({ stored: { models: storedModels, checkedAt: 1 } });
+      await p.refreshModels(ctx);
+
+      expect(p.getModels()[0].samplingParams).toEqual({ temperature: 0.3 }); // re-baked
+      const persist = ctx.published.find((pub) => pub.persist);
+      expect(persist).toBeDefined();
+      expect(persist.persist.models[0].samplingParams).toEqual({ temperature: 0.3 });
+    } finally {
+      rmSync(metaFile, { force: true });
+    }
   });
 });
 

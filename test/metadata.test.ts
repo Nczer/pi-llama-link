@@ -134,6 +134,23 @@ describe("applyMetadataOverlay", () => {
     md.applyMetadataOverlay(model, "llama-cpp", { "llama-cpp": {} });
     expect(model).toEqual({ id: "unknown" });
   });
+
+  it("tuning is baked into the model record (flat + per-level)", () => {
+    const model: Record<string, any> = { id: "m1", samplingParams: { temperature: 0.9 } };
+    const overlay: md.ModelMetadata = {
+      "llama-cpp": {
+        "m1": {
+          tuning: {
+            samplingParams: { top_k: 20 },
+            samplingParamsByThinkingLevel: { high: { temperature: 0.3 } },
+          },
+        },
+      },
+    };
+    md.applyMetadataOverlay(model, "llama-cpp", overlay);
+    expect(model.samplingParams).toEqual({ top_k: 20 }); // replaced, not merged
+    expect(model.samplingParamsByThinkingLevel).toEqual({ high: { temperature: 0.3 } });
+  });
 });
 
 describe("discoverModelMetadata (integration, local HTTP server)", () => {
