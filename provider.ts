@@ -240,26 +240,42 @@ export function createLlamaLinkProvider(server: ServerConfig): Provider<"openai-
         if (!(await context.publish({ update: () => { models = restored; } }))) return;
       }
 
-      if (!context.allowNetwork || context.signal.aborted || !live) return;
+      if (context.signal.aborted) return;
 
-      const info = consumeStash(server.id) ?? (await fetchServerInfo(live));
-      if (context.signal.aborted || !info.ready) return;
+      const buildAndPublish = async (info: ServerInfo) => {
+        if (context.signal.aborted || !info.ready || !live) return;
+        const overlay = loadMetadataOverlay();
+        const filtered = filterExposed(info.models);
+        const apiIds = resolveApiIds(filtered);
+        if (migrateMetadataKeys(overlay, server.id, apiIds)) saveMetadataOverlay(overlay);
+        const built = buildModels(server.id, filtered, apiIds, overlay, restored).map((m) =>
+          toPiModel(live, m),
+        );
 
-      const overlay = loadMetadataOverlay();
-      const filtered = filterExposed(info.models);
-      const apiIds = resolveApiIds(filtered);
-      if (migrateMetadataKeys(overlay, server.id, apiIds)) saveMetadataOverlay(overlay);
-      const built = buildModels(server.id, filtered, apiIds, overlay, restored).map((m) =>
-        toPiModel(live, m),
-      );
+        // Unchanged catalog: the restored one is already live — no write.
+        if (JSON.stringify(built) === JSON.stringify(restored)) return;
 
-      // Unchanged catalog: the restored one is already live — no write.
-      if (JSON.stringify(built) === JSON.stringify(restored)) return;
+        await context.publish({
+          persist: { models: built, checkedAt: Date.now() },
+          update: () => { models = built; },
+        });
+      };
 
-      await context.publish({
-        persist: { models: built, checkedAt: Date.now() },
-        update: () => { models = built; },
-      });
+      // Stashed catalog: the ext already fetched it this cycle (session-start
+      // notice, load picker) — publishing it costs the provider no network, so
+      // it applies even when pi runs offline (PI_OFFLINE=1, e.g. a local
+      // llama.cpp server behind an offline-mode shell). Consuming the stash
+      // ends the cycle either way: a ready=false entry means the fetch failed,
+      // and re-fetching would just repeat the failure.
+      const stashed = consumeStash(server.id);
+      if (stashed) {
+        await buildAndPublish(stashed);
+        return;
+      }
+
+      if (!context.allowNetwork || !live) return;
+
+      await buildAndPublish(await fetchServerInfo(live));
     },
   };
 }

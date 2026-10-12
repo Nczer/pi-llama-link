@@ -310,6 +310,44 @@ describe("native provider: refreshModels", () => {
     expect(ctx.published.find((pub) => pub.persist)).toBeDefined();
   });
 
+  it("offline refresh (allowNetwork=false) publishes a stashed catalog without fetching", async () => {
+    const server = serverMod.resolveServers()[0];
+    const p = provider.createLlamaLinkProvider(server);
+    requests = 0;
+    provider.stashCatalogs([{ server, ready: true, models: liveModels, mode: "router" }]);
+
+    // PI_OFFLINE=1: pi disables the network phase, but the ext's own
+    // session-start fetch is already in hand — no store yet, server up.
+    const ctx = makeContext({ allowNetwork: false });
+    await p.refreshModels(ctx);
+
+    expect(requests).toBe(0);
+    expect(p.getModels()).toHaveLength(1);
+    expect(ctx.published.find((pub) => pub.persist)).toBeDefined();
+  });
+
+  it("offline refresh without a stash restores the stored catalog, fetches nothing", async () => {
+    const server = serverMod.resolveServers()[0];
+    const p = provider.createLlamaLinkProvider(server);
+    requests = 0;
+    provider.clearCatalogStash();
+    const storedModels = [
+      {
+        id: "short-1", name: "short-1", provider: SERVER, api: "openai-completions",
+        baseUrl: url + "/v1", input: ["text"], contextWindow: 8192,
+        reasoning: false,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      },
+    ];
+
+    const ctx = makeContext({ allowNetwork: false, stored: { models: storedModels, checkedAt: 1 } });
+    await p.refreshModels(ctx);
+
+    expect(requests).toBe(0);
+    expect(p.getModels()).toEqual(storedModels);
+    expect(ctx.published.find((pub) => pub.persist)).toBeUndefined();
+  });
+
   it("server down → the stored catalog is restored, nothing persisted", async () => {
     const savedUrl = process.env.LLAMA_SERVER_URL;
     process.env.LLAMA_SERVER_URL = "http://127.0.0.1:1"; // dead port
