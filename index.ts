@@ -96,12 +96,16 @@ function setLlamaStatus(ctx: ExtensionContext, value: string | undefined): void 
 
 // ── Native provider registration ────────────────────────────────────────
 
-// Registered providers and the URL each was registered under. Session start
-// re-runs this, so a server added, removed, or moved in settings needs no
-// /reload (re-registering replaces the old instance).
-const registeredProviders = new Map<string, string>();
+// Registered providers and the URL each was registered under — per extension
+// instance, not per module. pi creates a fresh ModelRuntime and re-runs the
+// extension factory at every session replacement (/nn, /resume, fork, /reload),
+// while jiti caches the module across sessions: module-level bookkeeping would
+// still report the previous runtime's registrations and leave the new runtime
+// with no llama provider, so the session's model cannot resolve.
+// Session start re-runs the reconcile within one instance, so a server added,
+// removed, or moved in settings needs no /reload.
 
-function reconcileProviders(pi: ExtensionAPI): void {
+function reconcileProviders(pi: ExtensionAPI, registeredProviders: Map<string, string>): void {
   const live = resolveServers();
   for (const server of live) {
     const baseUrl = server.url + "/v1";
@@ -829,11 +833,11 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
 }
 
 export default function llamaLinkExtension(pi: ExtensionAPI) {
-  // One-time migration to native providers: must run before the providers
-  // register (a leftover models.json models[] entry would shadow the live
-  // catalog).
-  // Register one native provider per configured server
-  reconcileProviders(pi);
+  // Register one native provider per configured server, for THIS runtime: the
+  // bookkeeping is this closure's, so every factory run (one per session
+  // replacement) registers against pi's new ModelRuntime.
+  const registeredProviders = new Map<string, string>();
+  reconcileProviders(pi, registeredProviders);
 
   pi.registerCommand("llama-model", {
     description: `${PROVIDER_NAME} status indicator`,
@@ -867,7 +871,7 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
     try {
       // Settings may have changed since load — (re)register providers so a
       // server added, removed, or moved needs no /reload
-      reconcileProviders(pi);
+      reconcileProviders(pi, registeredProviders);
       // One /models fetch per server, shared by the provider refresh and the
       // loaded-model notice
       const serverInfo = await gatherServers();

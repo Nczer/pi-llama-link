@@ -233,3 +233,54 @@ describe("/llama-load server choice", () => {
     expect(r.setModels).toEqual([]);
   });
 });
+
+describe("provider registration per extension instance", () => {
+  // pi creates a fresh ModelRuntime — and re-runs the extension factory out of
+  // the cached module — at every session replacement (/nn, /resume, fork,
+  // /reload). Registrations live on the runtime, so an instance that does not
+  // register leaves that runtime with no llama provider: the session's model
+  // then resolves against whatever pi has on disk instead.
+  function instance() {
+    const registered: string[] = [];
+    const handlers: Record<string, any> = {};
+    const pi: any = {
+      on: (name: string, h: any) => { handlers[name] = h; },
+      registerCommand: () => {},
+      registerProvider: (provider: any) => registered.push(provider.id),
+      unregisterProvider: () => {},
+    };
+    mod.default(pi);
+    return { pi, handlers, registered };
+  }
+
+  /** session_start with a headless-ish ctx (only what reconcile touches). */
+  async function startSession(inst: ReturnType<typeof instance>): Promise<void> {
+    await inst.handlers.session_start({}, {
+      model: { provider: "anthropic", id: "claude" },
+      hasUI: false,
+      ui: { notify: () => {}, select: async () => undefined, setStatus: () => {}, theme: undefined },
+      modelRegistry: { refresh: async () => {}, find: () => undefined, getAll: () => [] },
+    });
+  }
+
+  it("registers every configured server on each new instance", async () => {
+    const a = await fakeRouter({ a1: "loaded" });
+    const b = await fakeRouter({ b1: "loaded" });
+    useSettings(a, b);
+
+    const first = instance();
+    const second = instance();
+    expect(first.registered).toEqual(["llama-cpp", "llama-cpp-remote"]);
+    expect(second.registered).toEqual(["llama-cpp", "llama-cpp-remote"]);
+  });
+
+  it("still dedupes within one instance (session_start re-reconciles)", async () => {
+    const a = await fakeRouter({ a1: "loaded" });
+    const b = await fakeRouter({ b1: "loaded" });
+    useSettings(a, b);
+
+    const inst = instance();
+    await startSession(inst);
+    expect(inst.registered).toEqual(["llama-cpp", "llama-cpp-remote"]);
+  });
+});
