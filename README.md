@@ -72,8 +72,13 @@ a provider refresh *consumes* the stash instead of re-fetching: **one
   reachable, a fresh session rebuilds Pi's catalog cache even under
   `PI_OFFLINE=1`. Only a *truly* unreachable server with no stored catalog
   shows an empty model list, and that lasts until one online run.
-- **Registration is reconciled at `session_start`**: newly configured servers
-  register, gone ones unregister — no `/reload` needed for URL changes.
+- **Registration is per extension instance, and reconciled again at
+  `session_start`**: Pi replaces the session (`/nn`, `/resume`, fork, `/reload`)
+  by building a fresh model runtime and re-running the extension factory from its
+  cached module, so registration bookkeeping cannot be module-level — each
+  instance registers its own servers against its own runtime. Within one
+  instance, `session_start` re-reconciles: newly configured servers register,
+  gone ones unregister — no `/reload` needed for URL changes.
 - **Aliases as Pi ids**: a model's first alias is its id when present
   (e.g. `Qwen3.8-27B` instead of `Qwen3.8-27B-Q4_K_XL`); llama.cpp resolves
   aliases on every endpoint, and real ids stay reserved. `llama-metadata.json`
