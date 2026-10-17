@@ -426,23 +426,15 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export interface LoadProgress {
-  message: string;
-  ratio?: number;
-}
-
-export function parseLoadProgress(data: unknown): LoadProgress | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const progress = (data as { progress?: unknown }).progress;
-  if (typeof progress !== "object" || progress === null) return undefined;
-  const value = progress as { stages?: unknown[]; current?: unknown; stage?: unknown; value?: unknown };
-  const stage = typeof value.current === "string" ? value.current : typeof value.stage === "string" ? value.stage : undefined;
-  if (!stage && typeof value.value !== "number") return undefined;
-  const ratio = typeof value.value === "number" ? Math.max(0, Math.min(1, value.value)) : undefined;
-  return {
-    message: stage ? `Loading ${stage.replace(/_/g, " ")}` : "Loading model",
-    ratio,
-  };
+/**
+ * A model's load state — the shape shared by a `/models` entry's `status`
+ * object and a `/models/sse` event's `data`. server.ts reports it as-is; the
+ * status-bar styling lives in watch.ts (formatLoadingProgress), so every
+ * loading display — auto-load watcher, /llama-load, prefill — is the same.
+ */
+export interface LoadProgressState {
+  status: string; // "loading" | "loaded" | "unloaded" | "sleeping"
+  progress?: { current?: string; stage?: string; value?: number };
 }
 
 /**
@@ -496,7 +488,7 @@ export async function watchModelEvents(
   server: ServerConfig,
   modelId: string,
   signal: AbortSignal,
-  onProgress?: (progress: LoadProgress | undefined, data: any) => void,
+  onProgress?: (data: LoadProgressState) => void,
 ): Promise<void> {
   const apiKey = resolveApiKey(server.id);
   try {
@@ -517,9 +509,7 @@ export async function watchModelEvents(
           const status = event.data?.status;
           // Stop watching once settled — the poller is the source of truth
           if (status === "loaded" || status === "unloaded") return;
-          if (onProgress) {
-            onProgress(parseLoadProgress(event.data), event.data);
-          }
+          if (onProgress) onProgress(event.data as LoadProgressState);
         }
       } catch { /* skip malformed events */ }
     }
@@ -531,7 +521,7 @@ export async function watchModelEvents(
 export async function loadModelAndWait(
   server: ServerConfig,
   modelId: string,
-  onStatus?: (status: string | undefined) => void,
+  onStatus?: (state: LoadProgressState | undefined) => void,
 ): Promise<void> {
   // Accept aliases: SSE events and /models polling report the real id, so
   // resolve to it first (fall back to the given id if the server is down).
@@ -546,15 +536,14 @@ export async function loadModelAndWait(
   const combinedSignal = watcher.signal;
 
   // Start SSE watcher in background for instant load detection
-  const watchPromise = watchModelEvents(server, targetId, combinedSignal, (progress) => {
-    if (!progress) return;
-    onStatus?.(`· ${progress.message}${progress.ratio !== undefined ? ` ${Math.round(progress.ratio * 100)}%` : ""}`);
+  const watchPromise = watchModelEvents(server, targetId, combinedSignal, (data) => {
+    if (data?.status === "loading") onStatus?.(data);
   });
 
   try {
     // Set before loadModel: on Strata the POST /load blocks for minutes,
     // and the poll below only starts when it returns.
-    onStatus?.("· Loading model...");
+    onStatus?.({ status: "loading" });
     await loadModel(server, targetId);
 
     // Poll until loaded, with SSE events providing early hints.

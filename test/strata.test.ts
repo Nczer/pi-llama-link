@@ -233,11 +233,12 @@ describe("loadModelAndWait (strata)", () => {
       "/models": (_r, res) => json(res, 200, loadDone ? loaded : unloaded),
     });
     try {
-      const statuses: Array<string | undefined> = [];
+      const statuses: Array<server.LoadProgressState | undefined> = [];
       let statusBeforeLoad = false;
       await server.loadModelAndWait(cfg("strata-wait", url), "m1", (s) => {
         statuses.push(s);
-        if (s === "· Loading model..." && !loadDone) statusBeforeLoad = true;
+        // raw state, never a pre-styled string — the caller owns the display
+        if (s?.status === "loading" && !loadDone) statusBeforeLoad = true;
       });
       expect(statusBeforeLoad).toBe(true); // status set while /load is still blocking
       expect(statuses[statuses.length - 1]).toBeUndefined(); // cleared on finish

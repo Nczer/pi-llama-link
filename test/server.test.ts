@@ -1,5 +1,5 @@
 /**
- * server.ts pure parts: metrics parsing, load-progress parsing, context
+ * server.ts pure parts: metrics parsing, context
  * size resolution, model matching, mode detection, error extraction,
  * api-key resolution, and server resolution.
  *
@@ -105,32 +105,6 @@ describe("parsePrometheusMetrics", () => {
     const m = server.parsePrometheusMetrics("");
     expect(m.kv_cache_usage_ratio).toBeNull();
     expect(m.requests_processing).toBeNull();
-  });
-});
-
-describe("parseLoadProgress", () => {
-  it("current stage + ratio", () => {
-    expect(server.parseLoadProgress({ progress: { current: "compute_0", value: 0.3 } })).toEqual({
-      message: "Loading compute 0",
-      ratio: 0.3,
-    });
-  });
-  it("legacy stage field, ratio clamped to [0,1]", () => {
-    expect(server.parseLoadProgress({ progress: { stage: "read_model", value: 1.5 } })).toEqual({
-      message: "Loading read model",
-      ratio: 1,
-    });
-  });
-  it("value only → generic message", () => {
-    expect(server.parseLoadProgress({ progress: { value: 0.7 } })).toEqual({
-      message: "Loading model",
-      ratio: 0.7,
-    });
-  });
-  it("no progress → undefined", () => {
-    expect(server.parseLoadProgress({})).toBeUndefined();
-    expect(server.parseLoadProgress(null)).toBeUndefined();
-    expect(server.parseLoadProgress({ progress: { stages: [] } })).toBeUndefined();
   });
 });
 

@@ -9,6 +9,7 @@ import { showStatus, STATUS_ICONS } from "./status";
 import {
   startInflightWatch,
   stopInflightWatch,
+  formatLoadingProgress,
   type WatchGlue,
 } from "./watch";
 import {
@@ -73,6 +74,7 @@ import {
   type ServerConfig,
   type ModelsResponse,
   type ModelsDataProperty,
+  type LoadProgressState,
 } from "./server";
 
 // ── Thinking Template Support ─────────────────────────────────────────
@@ -92,6 +94,16 @@ function setLlamaStatus(ctx: ExtensionContext, value: string | undefined): void 
   if (value === lastLlamaStatus) return;
   lastLlamaStatus = value;
   try { ctx.ui.setStatus("llama", value); } catch { /* stale context */ }
+}
+
+// Status for a load this extension started (/llama-load): server.ts reports raw
+// state, watch.ts formats it, so the command's line matches the auto-load
+// watcher's (same words, same theme). Non-loading / no state clears the slot.
+function setLoadProgress(ctx: ExtensionContext, state: LoadProgressState | undefined): void {
+  let theme;
+  try { theme = ctx.ui.theme; } catch { return; }
+  if (!theme) return;
+  setLlamaStatus(ctx, state && state.status === "loading" ? formatLoadingProgress(state, theme) : undefined);
 }
 
 // ── Native provider registration ────────────────────────────────────────
@@ -330,7 +342,7 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
   if (modelArg) {
     let loaded = false;
     try {
-      await loadModelAndWait(server, modelArg, (s) => setLlamaStatus(ctx, s));
+      await loadModelAndWait(server, modelArg, (s) => setLoadProgress(ctx, s));
       ctx.ui.notify(`Loaded ${modelArg} on ${server.name}`, "info");
       loaded = true;
     } catch (err) {
@@ -395,7 +407,7 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
   const displayName = selected.aliases?.[0] || selected.id;
   let loaded = false;
   try {
-    await loadModelAndWait(server, selected.id, (s) => setLlamaStatus(ctx, s));
+    await loadModelAndWait(server, selected.id, (s) => setLoadProgress(ctx, s));
     ctx.ui.notify(`Loaded ${displayName} on ${server.name}`, "info");
     loaded = true;
   } catch (err) {

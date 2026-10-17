@@ -26,6 +26,7 @@ import {
   detectServer,
   type ServerConfig,
   type ModelsResponse,
+  type LoadProgressState,
 } from "./server";
 
 export interface WatchGlue {
@@ -36,11 +37,6 @@ export interface WatchGlue {
 }
 
 // ── Load progress formatting ──────────────────────────────────────────
-
-export interface LoadProgressState {
-  status: string; // "loading" | "loaded" | ...
-  progress?: { current?: string; stage?: string; value?: number };
-}
 
 const STAGE_LABELS: Record<string, string> = {
   "fit_params": "fitting params",
@@ -140,9 +136,8 @@ export async function startInflightWatch(opts: {
   // probe above); other clients' loads are never shown. A missing SSE
   // endpoint (single-model mode) is fine — the heartbeat carries the
   // display.
-  void watchModelEvents(server, probe?.id ?? modelId, watchAbort.signal, (_progress, data) => {
-    if (gen !== generation || !data?.status) return;
-    if (data.status !== "loading") return; // loaded/unloaded settle via heartbeat
+  void watchModelEvents(server, probe?.id ?? modelId, watchAbort.signal, (data) => {
+    if (gen !== generation || data?.status !== "loading") return; // loaded/unloaded settle via heartbeat
     const theme = g.getTheme(ctx);
     if (!theme) return; // stale context
     setStatus(formatLoadingProgress({ status: "loading", progress: data.progress }, theme));

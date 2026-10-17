@@ -110,7 +110,7 @@ One initial `/models` probe per request: the request triggered an auto-load (mod
 - **Update dedup**: status bar only updates when the string changes; the heartbeat never overwrites a fresher SSE display
 - **Lifecycle**: the watcher stops on response, on session shutdown, or after a 30-min safety cap; it clears the status slot only if it set it (never clobbers other status content)
 
-The `/llama-load` command has its own progress display (SSE with polling fallback, `loadModelAndWait`) — independent of the watcher.
+The `/llama-load` command has its own progress *source* (SSE with polling fallback, `loadModelAndWait`) — independent of the watcher — and renders through the same formatter (`formatLoadingProgress`), so both lines read and look identical. `loadModelAndWait` reports raw `LoadProgressState`; the caller owns the wording and theme.
 
 ## Prefill Progress
 
@@ -235,13 +235,13 @@ persisted `/props` metadata.
 
 - `index.ts` — pi glue: hooks, commands, TUI (status overlay), inflight-watch lifecycle, registration reconcile, model switching (`switchPiModel`/`switchToLoaded`, session-start `autoSwitchToLoaded`), the `/llama-sampling` UI
 - `provider.ts` — the native provider: pure model builder (alias ids, context fallback, capability overlay, tuning bake, HF-cache filtering), `refreshModels` (stored restore → stashed/fresh `/models` → diff → publish), `auth` (no-network check, credential → env → key → `local`), `stream`/`streamSimple` delegated to `@earendil-works/pi-ai/compat`, the catalog stash
-- `server.ts` — server layer: server resolution + per-server auth, `rpc()` JSON client + SSE stream parsing, endpoint helpers (`fetchSlots`/`fetchMetrics`/`fetchV1Models`/`loadModel`), `detectMode`, `resolveContextSize`, load-wait state machine (`loadModelAndWait`), cached `ModelInspector`. No pi runtime dependency.
+- `server.ts` — server layer: server resolution + per-server auth, `rpc()` JSON client + SSE stream parsing, endpoint helpers (`fetchSlots`/`fetchMetrics`/`fetchV1Models`/`loadModel`), `detectMode`, `resolveContextSize`, load-wait state machine (`loadModelAndWait`, reports raw `LoadProgressState` — never display text), cached `ModelInspector`. No pi runtime dependency.
 - `metadata.ts` — per-server:model metadata (thinking style, context window, sampling tuning) persisted to `llama-metadata.json`: debounced store, key migration + stale pruning, overlay application (baked into model records), lazy `/props` discovery
 - `models-json.ts` — read-only, pi-tolerant reader for `~/.pi/agent/models.json` (comments/BOM/trailing commas, the way pi reads it); the only use is the hand-written `modelOverrides` layer the sampling UI shows and yields to
 - `thinking-style.ts` — pure style classification + template-derived tier exposure over /props data (no pi dependency)
 - `thinking.ts` — applies the discovered style to Pi model configs (level maps, compat kwargs) and decides `thinking_budget_tokens` injection
 - `sampling.ts` — sampling tuning: key/level vocabulary, value validation, server defaults from `/props`, exposed-level and level-clamp mirroring of pi, the composed view (`composeOverride`, `keyProvenance`), `setSampling` on metadata entries + pruning, status-line formatting
-- `watch.ts` — per-request progress watcher (auto-load): ephemeral `/models/sse` percentage updates + `/models` heartbeat as source of truth, status-bar display; all pi access via injected `WatchGlue`
+- `watch.ts` — per-request progress watcher (auto-load): ephemeral `/models/sse` percentage updates + `/models` heartbeat as source of truth, status-bar display; owns the loading-line style (`formatLoadingProgress`) that the `/llama-load` path renders through too; all pi access via injected `WatchGlue`
 - `status.ts` — the `/llama-model` overlay: `buildStatusLines` (accepts a pre-fetched `ServerInfo[]`) + border rendering
 - `ext-settings.ts` — loads/patches the `llama-link` namespace of `settings-ext.json` (defaults merge, corrupt-file auto-backup; hosts shared `atomicWrite`)
 
