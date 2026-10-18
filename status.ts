@@ -18,7 +18,7 @@ import {
   matchModel,
   isAutoExposedCacheEntry,
   PROVIDER_IDS,
-  PROVIDER_NAME,
+  EXT_LABEL,
   type ServerInfo,
   type MetricsData,
 } from "./server";
@@ -224,7 +224,7 @@ export async function showStatus(
         render(width: number): string[] {
           if (makePreemptClose(tui, overlay, () => done(undefined))) return [];
           const overlayLines = [
-            theme.bold(theme.fg("accent", `${PROVIDER_NAME} Status`)),
+            theme.bold(theme.fg("accent", `${EXT_LABEL} status`)),
             "",
             ...contentLines,
             "",

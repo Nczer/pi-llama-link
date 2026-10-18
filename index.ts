@@ -56,7 +56,7 @@ import {
   type Level,
 } from "./sampling";
 import {
-  PROVIDER_NAME,
+  EXT_LABEL,
   PROVIDER_IDS,
   rpc,
   clearCaches,
@@ -225,7 +225,7 @@ async function unloadModel(ctx: ExtensionCommandContext): Promise<void> {
 
   const modelProvider = (current as any)?.provider;
   if (!current || !PROVIDER_IDS.includes(modelProvider)) {
-    ctx.ui.notify(`Current model is not ${PROVIDER_NAME} (provider: ${modelProvider || "none"})`, "error");
+    ctx.ui.notify(`Current model is not a ${EXT_LABEL} model (provider: ${modelProvider || "none"})`, "error");
     return;
   }
 
@@ -295,7 +295,10 @@ async function pickLoadServer(
     : undefined;
 
   if (reachable.length === 0) {
-    ctx.ui.notify(`${preferred?.server.name || "No llama.cpp server"} unreachable`, "error");
+    ctx.ui.notify(
+      preferred ? `${preferred.server.name} unreachable` : "no configured server reachable",
+      "error",
+    );
     return undefined;
   }
   if (preferred?.ready) return { server: preferred.server, info };
@@ -455,7 +458,7 @@ async function announceLoadedModels(
   if (own && !own.ready) {
     // Without this the session starts on a dead model with no explanation
     ctx.ui.notify(
-      `${PROVIDER_NAME}: ${own.server.name} unreachable — current model ${currentProvider}/${currentId}`,
+      `${EXT_LABEL}: ${own.server.name} unreachable — current model ${currentProvider}/${currentId}`,
       "warning",
     );
   }
@@ -475,7 +478,7 @@ async function announceLoadedModels(
     for (const m of loaded) {
       const isCurrent = server.id === currentProvider && matchModel(m, currentId);
       ctx.ui.notify(
-        `${PROVIDER_NAME}: ${m.name} ${m.status} on ${server.name}${isCurrent ? " — current model" : ""}`,
+        `${EXT_LABEL}: ${m.name} ${m.status} on ${server.name}${isCurrent ? " — current model" : ""}`,
         "info",
       );
       if (!isCurrent) candidates.push({ server, ...m });
@@ -539,7 +542,7 @@ async function autoSwitchToLoaded(
       mode: freshOwn.mode,
     }).loadedModels().catch(() => []);
     if (ownLoaded.some((m) => matchModel(m, current.id))) {
-      ctx.ui.notify(`${PROVIDER_NAME}: ${current.id} loaded in the meantime — kept current model`, "info");
+      ctx.ui.notify(`${EXT_LABEL}: ${current.id} loaded in the meantime — kept current model`, "info");
       return;
     }
   }
@@ -554,14 +557,14 @@ async function autoSwitchToLoaded(
   }).loadedModels().catch(() => []);
   const freshTarget = freshLoaded.find((m) => m.id === target.id);
   if (!freshTarget) {
-    ctx.ui.notify(`${PROVIDER_NAME}: ${target.name} no longer loaded — kept current model`, "warning");
+    ctx.ui.notify(`${EXT_LABEL}: ${target.name} no longer loaded — kept current model`, "warning");
     return;
   }
   const ok = await switchPiModel(pi, ctx, freshServer.server, freshTarget, freshServer.models);
   if (ok) {
     const label = freshTarget.aliases?.[0] || freshTarget.id;
     ctx.ui.notify(
-      `${PROVIDER_NAME}: switched to ${label} on ${freshServer.server.name} — ${reason}`,
+      `${EXT_LABEL}: switched to ${label} on ${freshServer.server.name} — ${reason}`,
       "info",
     );
   }
@@ -660,7 +663,7 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
   const current = ctx.model;
   const providerId = (current as any)?.provider;
   if (!current || !PROVIDER_IDS.includes(providerId)) {
-    ctx.ui.notify(`Current model is not ${PROVIDER_NAME} — switch to a ${PROVIDER_NAME} model first`, "error");
+    ctx.ui.notify(`Current model is not a ${EXT_LABEL} model — switch to a local model first`, "error");
     return;
   }
 
@@ -672,7 +675,7 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
     .filter((m) => (m as any).provider === providerId);
   if (entries.length === 0) {
     ctx.ui.notify(
-      `no ${PROVIDER_NAME} model in the model registry — is the server reachable?`,
+      `no models for ${providerId} in pi's model list — is that server reachable?`,
       "error",
     );
     return;
@@ -852,28 +855,28 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
   reconcileProviders(pi, registeredProviders);
 
   pi.registerCommand("llama-model", {
-    description: `${PROVIDER_NAME} status indicator`,
+    description: `${EXT_LABEL} status indicator`,
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       await showStatus(ctx, samplingLineFor(pi, ctx.model));
     },
   });
 
   pi.registerCommand("llama-unload", {
-    description: `Unload current ${PROVIDER_NAME} model`,
+    description: "Unload the current local model",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       await unloadModel(ctx);
     },
   });
 
   pi.registerCommand("llama-load", {
-    description: `Load a ${PROVIDER_NAME} model (router mode)`,
+    description: "Load a local model (router mode)",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       await loadModelCmd(pi, ctx, args.trim());
     },
   });
 
   pi.registerCommand("llama-sampling", {
-    description: `Tune ${PROVIDER_NAME} sampling per thinking level`,
+    description: "Tune sampling per thinking level (local model)",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       await samplingCommand(pi, ctx);
     },
@@ -902,7 +905,7 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
           const n = filterExposed(s.models).length;
           if (s.ready && n > 0 && !registry.some((m) => (m as any).provider === s.server.id)) {
             ctx.ui.notify(
-              `${PROVIDER_NAME}: ${s.server.name} serves ${n} model(s), none in pi's model list — pi's offline mode (PI_OFFLINE=1) disables model discovery; run pi online once to populate it`,
+              `${EXT_LABEL}: ${s.server.name} serves ${n} model(s), none in pi's model list — pi's offline mode (PI_OFFLINE=1) disables model discovery; run pi online once to populate it`,
               "warning",
             );
           }

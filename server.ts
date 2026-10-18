@@ -1,5 +1,5 @@
 /**
- * server.ts — llama.cpp server interaction layer.
+ * server.ts — local model-server interaction layer (slots, health, catalog).
  *
  *  • settings-driven server resolution (local-1/local-2 slots) + per-server auth
  *  • JSON RPC + SSE HTTP clients
@@ -16,7 +16,10 @@ import { loadExtSettings, agentDir } from "./ext-settings";
 
 // ── Constants ───────────────────────────────────────────────────────────
 
-export const PROVIDER_NAME = "Llama.cpp";
+// Prefix for every notice, command description and status header this
+// extension emits — it attributes the message to the extension, never to a
+// backend stack (a slot may serve llama-server, Strata, …).
+export const EXT_LABEL = "llama-link";
 export const API_KEY_PLACEHOLDER = "sk-placeholder";
 // Slot ids, not engine names: what persists across a config edit is the
 // endpoint, not the stack serving it (llama-server, Strata, …).

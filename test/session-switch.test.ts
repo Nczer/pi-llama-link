@@ -126,9 +126,9 @@ describe("session-start switch", () => {
     useSettings(DEAD, live);
     const r = await run({ provider: "local-1", id: "m1" });
 
-    expect(r.notices).toContain(`warning: Llama.cpp: Local 1 (${portOf(DEAD)}) unreachable — current model local-1/m1`);
+    expect(r.notices).toContain(`warning: llama-link: Local 1 (${portOf(DEAD)}) unreachable — current model local-1/m1`);
     expect(r.notices).toContain(
-      `info: Llama.cpp: switched to m2 on Local 2 (${portOf(live)}) — current model m1 is on Local 1 (${portOf(DEAD)}), which is unreachable`,
+      `info: llama-link: switched to m2 on Local 2 (${portOf(live)}) — current model m1 is on Local 1 (${portOf(DEAD)}), which is unreachable`,
     );
     expect(r.setModels).toEqual(["local-2/m2"]);
   });
@@ -148,7 +148,7 @@ describe("session-start switch", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual(["local-1/m2"]);
     expect(r.notices).toContain(
-      `info: Llama.cpp: switched to m2 on Local 1 (${portOf(own)}) — current model m1 is not loaded on Local 1 (${portOf(own)})`,
+      `info: llama-link: switched to m2 on Local 1 (${portOf(own)}) — current model m1 is not loaded on Local 1 (${portOf(own)})`,
     );
   });
 
@@ -174,7 +174,7 @@ describe("session-start switch", () => {
     const r = await run({ provider: "local-1", id: "m2" });
     expect(r.dialog).toBeUndefined();
     expect(r.setModels).toEqual([]);
-    expect(r.notices).toContain(`info: Llama.cpp: m2 loaded on Local 1 (${portOf(live)}) — current model`);
+    expect(r.notices).toContain(`info: llama-link: m2 loaded on Local 1 (${portOf(live)}) — current model`);
   });
 
   it("waits instead of switching while the current model is still loading", async () => {
@@ -191,7 +191,7 @@ describe("session-start switch", () => {
     const r = await run({ provider: "anthropic", id: "claude" });
     expect(r.dialog).toBeUndefined();
     expect(r.setModels).toEqual([]);
-    expect(r.notices).toContain(`info: Llama.cpp: m2 loaded on Local 2 (${portOf(live)})`);
+    expect(r.notices).toContain(`info: llama-link: m2 loaded on Local 2 (${portOf(live)})`);
     expect(r.notices.some((n) => /unreachable/.test(n))).toBe(false);
   });
 });

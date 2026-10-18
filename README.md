@@ -1,9 +1,11 @@
 # llama-link
 
-Llama.cpp server integration: model load/unload, per-model thinking + sampling
-tuning, live progress. Models are served to Pi through a **native provider**
-per server (the same mechanism Pi's built-in `llama.cpp` extension uses) — this
-extension never writes `~/.pi/agent/models.json`.
+Local model-server integration: model load/unload, per-model thinking + sampling
+tuning, live progress. Speaks the llama.cpp-compatible HTTP API (the same
+`/props` and `/models` routes llama-server exposes). Models are served to Pi
+through a **native provider** per server (the same mechanism Pi's built-in
+`llama.cpp` extension uses) — this extension never writes
+`~/.pi/agent/models.json`.
 
 Requires Pi ≥ 0.81.0 (`registerNativeProvider`, first tag v0.81.0).
 
@@ -12,11 +14,11 @@ Requires Pi ≥ 0.81.0 (`registerNativeProvider`, first tag v0.81.0).
 | Command | Description |
 |---------|-------------|
 | `/llama-model` | Overlay popup showing server status, model metadata, slots, metrics, and available models |
-| `/llama-unload` | Unload the current model if it's from a llama.cpp provider |
+| `/llama-unload` | Unload the current model if a local slot serves it |
 | `/llama-load` | Open model picker to load a model (router mode); Pi's current model switches to it |
 | `/llama-load <id>` | Load a specific model by ID (router mode); Pi's current model switches to it |
 | `/llama-sampling` | Tune generation sampling per thinking level (stored in `llama-metadata.json`, applied to the session) |
-| `/llama-version` | Print `llama-server --version` output |
+| `/llama-version` | Print `llama-server --version` output (the local binary, not whichever stack serves a slot) |
 
 ## Servers
 
@@ -128,9 +130,9 @@ A live line in the status bar — the same slot as model loading — while the p
 
 The session-start probe reuses a single `/models` fetch per server for the loaded-model notice and the auto-switch:
 
-- **Notice per loaded model**: `Llama.cpp: {model} {status} on {server}` — suffixed `— current model` when it matches the model Pi has selected
-- **Unreachable server owning the current model** → `Llama.cpp: {server} unreachable — current model {provider}/{id}` (without it the session starts on a dead model with no explanation)
-- **Auto-switch** when Pi's current llama model is *unusable* — its own server doesn't answer, or it isn't loaded there — while some reachable server has a model loaded (skipped while a load is in flight): it switches and reports `Llama.cpp: switched to {model} on {server} — {reason}`. Candidates come from **any** reachable server, so a dead slot plus a model loaded on the other slot still switches. The pick is deterministic: a model on the current model's own server first (switching inside one server changes less than switching servers), otherwise probe order — server order as configured, then that server's own model-list order. Server state is re-probed *before* the switch: a load may have finished (minutes for big models), a model may have unloaded, or a down server may have come back since the announce, so the switch is skipped when the current model is now loaded or the candidate isn't. Headless modes (`hasUI` false) do nothing — `ctx.ui.notify` is a no-op there, and changing the model of a run nobody is watching is worse than leaving it alone
+- **Notice per loaded model**: `llama-link: {model} {status} on {server}` — suffixed `— current model` when it matches the model Pi has selected
+- **Unreachable server owning the current model** → `llama-link: {server} unreachable — current model {provider}/{id}` (without it the session starts on a dead model with no explanation)
+- **Auto-switch** when Pi's current local model is *unusable* — its own server doesn't answer, or it isn't loaded there — while some reachable server has a model loaded (skipped while a load is in flight): it switches and reports `llama-link: switched to {model} on {server} — {reason}`. Candidates come from **any** reachable server, so a dead slot plus a model loaded on the other slot still switches. The pick is deterministic: a model on the current model's own server first (switching inside one server changes less than switching servers), otherwise probe order — server order as configured, then that server's own model-list order. Server state is re-probed *before* the switch: a load may have finished (minutes for big models), a model may have unloaded, or a down server may have come back since the announce, so the switch is skipped when the current model is now loaded or the candidate isn't. Headless modes (`hasUI` false) do nothing — `ctx.ui.notify` is a no-op there, and changing the model of a run nobody is watching is worse than leaving it alone
 - **Model switch plumbing** (used by both `/llama-load` and the session-start switch): `ctx.modelRegistry.refresh({ providers: [id] })` re-runs that provider's `refreshModels` (no `/reload` needed), then `pi.setModel()` switches. Alias ids are the registry ids, so a server model is found by its alias directly.
 
 ## Thinking Support
@@ -196,7 +198,7 @@ Any other key the server accepts (`repeat_penalty`, `typical_p`, `min_keep`, `dr
 
 ### Command flow
 
-1. **model** — picker when several llama models are in the registry, otherwise the current model
+1. **model** — picker when several local models are in the registry, otherwise the current model
 2. **target** — `all levels (global)` plus the levels pi exposes for that model, each showing what it contributes: `high — own: temp 0.20`, `low — same as global`, `all levels (global) — set: temp 0.70 · top_p 0.90`
 3. **key** — the four keys, annotated with where the value comes from: `temperature = 0.20 (override, this level)`, `top_p = 0.90 (override, all levels)`, `top_k = 20 (same as global)`, `min_p = 0.05 (server)`, `top_p — unset`. Inside the `all levels (global)` list the same value reads `(global)`
 4. **value** — the hint line explains the key; empty input clears that key for that target, and the prompt names what it then falls back to (`… empty removes it → server 40`, or `→ the models.json override (40)`)
