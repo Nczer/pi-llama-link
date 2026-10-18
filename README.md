@@ -18,6 +18,8 @@ Requires Pi ≥ 0.81.0 (`registerNativeProvider`, first tag v0.81.0).
 | `/llama-load` | Open model picker to load a model (router mode); Pi's current model switches to it |
 | `/llama-load <id>` | Load a specific model by ID (router mode); Pi's current model switches to it |
 | `/llama-sampling` | Tune generation sampling per thinking level (stored in `llama-metadata.json`, applied to the session) |
+| `/llama-vram` | Show the VRAM a Strata server keeps free for other GPU programs, and what its expert cache has left itself |
+| `/llama-vram <mib>` | Keep that many MiB free (`off` = keep nothing, `default` = give back what the config asks) |
 | `/llama-version` | Print `llama-server --version` output (the local binary, not whichever stack serves a slot) |
 
 ## Servers
@@ -241,13 +243,30 @@ persisted `/props` metadata.
 - **llama-server**: unset keys keep the startup config; `temperature 0` is greedy (`tools/server/server-schema.cpp:118`). Per-model startup values are reported as `/props` `default_generation_settings.params` (`tools/server/server-context.cpp:4604`), fetched by the lazy discovery as `/props?model=<id>&autoload=false` and persisted in `llama-metadata.json`. A model that has never answered `/props` shows `server values unknown`.
 - **Strata**: an absent `temperature` is greedy and `temperature=0` is not forwarded (`Strata/serve/server.py:300-301`); the sampled path takes `top_k` 1..64 (`serve/server.py:2755-2757`).
 
+## Sharing VRAM with other programs (Strata)
+
+`/llama-vram` moves — while the engine runs — how much VRAM Strata keeps free for other GPU programs (a 3D app, a game,
+another model). The expert cache shrinks or grows in ~100 ms: nothing reloads, and a request that is running finishes
+first.
+
+| Argument | Effect |
+| --- | --- |
+| *(none)* | Report what is kept free now, the expert cache's share, and what is free on the card |
+| `<mib>` | Keep that many MiB free for other programs |
+| `off` | Keep nothing free — the whole card goes back to inference |
+| `default` | Return to what the config asks: Strata's `"vram_reserve"`, or the reserve the engine started with if the config names none |
+
+The config side lives in Strata (`"vram_elastic": true` makes it possible, `"vram_reserve": <MiB>` sets the ask at load).
+The price is inference speed: on this box (iq3_s pack, RTX 4090) 6144 MiB reserved decoded at 72-78 tok/s against
+99-131 tok/s unreserved. `/llama-model` shows the same figures under the server, so the hand-back is visible.
+
 ## Architecture
 
 **Modules**
 
-- `index.ts` — pi glue: hooks, commands, TUI (status overlay), inflight-watch lifecycle, registration reconcile, model switching (`switchPiModel`/`switchToLoaded`, session-start `autoSwitchToLoaded`), the `/llama-sampling` UI
+- `index.ts` — pi glue: hooks, commands (incl. the `/llama-vram` target choice), TUI (status overlay), inflight-watch lifecycle, registration reconcile, model switching (`switchPiModel`/`switchToLoaded`, session-start `autoSwitchToLoaded`), the `/llama-sampling` UI
 - `provider.ts` — the native provider: pure model builder (alias ids, context fallback, capability overlay, tuning bake, HF-cache filtering), `modelsFromMetadata` (rebuild a catalog from `llama-metadata.json` when a server answers nothing and Pi has no stored entry), `refreshModels` (stored restore → stashed/fresh `/models` → diff → publish), `auth` (no-network check, credential → env → key → `local`), `stream`/`streamSimple` delegated to `@earendil-works/pi-ai/compat`, the catalog stash
-- `server.ts` — server layer: server resolution + per-server auth, `rpc()` JSON client + SSE stream parsing, endpoint helpers (`fetchSlots`/`fetchMetrics`/`fetchV1Models`/`loadModel`), `detectMode`, `resolveContextSize`, load-wait state machine (`loadModelAndWait`, reports raw `LoadProgressState` — never display text), cached `ModelInspector`. No pi runtime dependency.
+- `server.ts` — server layer: server resolution + per-server auth, `rpc()` JSON client + SSE stream parsing, endpoint helpers (`fetchSlots`/`fetchMetrics`/`fetchV1Models`/`loadModel`/`fetchVram`/`setVramReserve`), `detectMode`, `resolveContextSize`, load-wait state machine (`loadModelAndWait`, reports raw `LoadProgressState` — never display text), cached `ModelInspector`. No pi runtime dependency.
 - `metadata.ts` — per-server:model metadata (thinking style, context window, sampling tuning) persisted to `llama-metadata.json`: debounced store, key migration + stale pruning, overlay application (baked into model records), lazy `/props` discovery
 - `models-json.ts` — read-only, pi-tolerant reader for `~/.pi/agent/models.json` (comments/BOM/trailing commas, the way pi reads it); the only use is the hand-written `modelOverrides` layer the sampling UI shows and yields to
 - `thinking-style.ts` — pure style classification + template-derived tier exposure over /props data (no pi dependency)
@@ -271,6 +290,7 @@ The `/llama-model` overlay shows per-server:
 - **Active generation** (from `/slots`): active/total slots, tokens decoded, remaining
 - **Metrics** (from `/metrics`, requires `--metrics` flag): KV cache %, gen/prefill tok/s, queue depth
 - **Available models**: all registered models with status icons
+- **Shared VRAM** (Strata servers only, from `/v1/status`): MiB kept free for other GPU programs, the expert cache's share of the card, what is free now
 - **Sampling** (active model only): values in effect for the current thinking level — composed from the baked tuning and any hand-written `modelOverrides` — tuned or server-default, file reads only, no API call
 
 ## Gotchas
@@ -294,6 +314,10 @@ The `/llama-model` overlay shows per-server:
 - **Tuning lives in `llama-metadata.json`, not in `models.json`**: Pi owns `settings.json` and validates `models.json` with TypeBox (`model-config.ts`), and an unknown key there invalidates the whole file. llama-link therefore writes no `models.json` at all; `tuning` sits in the metadata file the extension already owns, and a hand-written `modelOverrides` (the sanctioned Pi escape hatch) still wins over it.
 - **Hand-written `modelOverrides` win**: Pi composes `models.json` `modelOverrides` over dynamic providers last, so an override for a tuned key shadows the tuning. `/llama-sampling` reports this instead of fighting it — removing the override key is what re-activates the tuning.
 - **Thinking level survives a live re-apply**: `pi.setModel` re-derives the level from settings (per-model default > global default > current session), so `reapplyModel` restores the session level explicitly afterwards.
+- **`/llama-vram` is Strata-only**: llama.cpp has no such route, and the command says so instead of targeting a slot that cannot share. It needs the engine started with `"vram_elastic": true`; without it the figures are missing and the engine refuses the resize.
+- **A runtime reserve dies with the engine process**: `/llama-vram off` (or any number) lasts until the engine stops — a restart goes back to the config's `"vram_reserve"`. `/llama-vram default` is how you get back to that ask without restarting.
+- **An unloaded engine defers, it does not refuse**: `POST /v1/vram` answers `{"status": "not loaded", …}` and applies the reserve when the model loads again; the expert-cache figures come back with that load.
+- **`/llama-vram` picks one server**: the Strata server owning the current model, or the only one configured; several Strata servers with the current model on neither → it asks rather than guessing.
 
 ## Development
 

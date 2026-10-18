@@ -417,6 +417,70 @@ export async function unloadModelOnServer(server: ServerConfig, modelId: string)
   await rpc(server, "/models/unload", { model: modelId });
 }
 
+// ── Strata VRAM sharing (POST /v1/vram) ─────────────────────────────────
+
+/** What a Strata engine keeps free for other GPU programs, and what its expert
+ *  cache has left itself. Absent from a llama.cpp server and from Strata started
+ *  without --vram-elastic. */
+export interface VramStatus {
+  reserve_mib: number | null;
+  status?: string;                 // "ok", or "not loaded" (the engine is down: nothing resized yet)
+  note?: string;                   // what happens instead, e.g. "applied when the model loads"
+  elastic?: boolean;
+  expert_slots?: number;
+  expert_slots_full?: number;
+  expert_cache_mib?: number;
+  expert_cache_full_mib?: number;
+  vram_free_mib?: number | null;
+  prompt_chunk?: number;
+}
+
+/** One GET /v1/status read, no engine process touched. null when the server has no figures to give:
+ *  a llama.cpp server, Strata without --vram-elastic, or an engine that is not running (its block then
+ *  carries only "elastic"). */
+export async function fetchVram(server: ServerConfig): Promise<VramStatus | null> {
+  try {
+    const v = (await rpc<{ vram?: VramStatus }>(server, "/v1/status")).vram;
+    return v && (typeof v.reserve_mib !== "undefined" || typeof v.expert_slots === "number") ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Move the reserve now (the expert cache shrinks or grows within ~100 ms). `mib` null:
+ *  back to what the config's "vram_reserve" asks for, else to the engine's start reserve. */
+export async function setVramReserve(server: ServerConfig, mib: number | null): Promise<VramStatus> {
+  return rpc<VramStatus>(server, "/v1/vram", { reserve_mib: mib });
+}
+
+/** `/llama-vram` argument: "" shows, `off`/`0` keeps nothing free (full speed), `default` gives back
+ *  the configured ask, a number keeps that many MiB. null: not one of these — the caller says so. */
+export function parseVramArg(arg: string): { show: true } | { mib: number | null } | null {
+  const a = arg.trim().toLowerCase();
+  if (!a) return { show: true };
+  if (a === "off" || a === "0") return { mib: 0 };
+  if (a === "default" || a === "config") return { mib: null };
+  const n = Number(a.replace(/[_, ]/g, ""));
+  return Number.isInteger(n) && n > 0 ? { mib: n } : null;
+}
+
+export function formatVram(v: VramStatus): string {
+  const gib = (mib: number) => (mib / 1024).toFixed(1);
+  const parts: string[] = [];
+  if (typeof v.reserve_mib === "number") parts.push(v.reserve_mib ? `keeps ${v.reserve_mib} MiB free` : "keeps nothing free");
+  else if (v.reserve_mib === null) parts.push("reserve: the engine's own");   // asked for nothing, config included
+  if (typeof v.expert_slots_full === "number" && typeof v.expert_cache_full_mib === "number") {
+    // Strata counts each segment's share separately, so the used figure can sit a couple MiB over the
+    // ceiling; never print a cache larger than the one it fits in
+    const full = v.expert_cache_full_mib;
+    const used = Math.min(v.expert_cache_mib ?? 0, full);
+    parts.push(`expert cache ${v.expert_slots}/${v.expert_slots_full} slots (${gib(used)}/${gib(full)} GiB)`);
+  }
+  if (typeof v.vram_free_mib === "number") parts.push(`${v.vram_free_mib} MiB free on the card`);
+  if (v.note) parts.push(v.note);
+  return parts.join(" · ");
+}
+
 // ── SSE + Polling Model Load Detection ──────────────────────────────────
 
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {

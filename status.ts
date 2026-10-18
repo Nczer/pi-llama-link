@@ -17,6 +17,9 @@ import {
   ModelInspector,
   matchModel,
   isAutoExposedCacheEntry,
+  detectServer,
+  fetchVram,
+  formatVram,
   PROVIDER_IDS,
   EXT_LABEL,
   type ServerInfo,
@@ -124,6 +127,13 @@ export async function buildStatusLines(
     lines.push(`${server.name}${ready ? "" : " — ⬛ offline"}`);
 
     if (!ready) continue;
+
+    // The card is shared with other GPU programs when Strata keeps part of it free:
+    // server-wide figures, so they go under the server, not under a model.
+    if ((await detectServer(server)).kind === "strata") {
+      const vram = await fetchVram(server);
+      if (vram) lines.push(`  VRAM: ${formatVram(vram)}`);
+    }
 
     const inspector = new ModelInspector(server, models.length > 0 ? { data: models, mode: mode! } : undefined);
     const loadedModels = await inspector.loadedModels();

@@ -262,3 +262,118 @@ describe("loadModelAndWait (strata)", () => {
     }
   });
 });
+
+// ── VRAM sharing (GET /v1/status, POST /v1/vram) ───────────────────────
+
+const vramFigures = {
+  reserve_mib: 6144,
+  expert_slots: 3397,
+  expert_slots_full: 8042,
+  expert_cache_mib: 6656,
+  expert_cache_full_mib: 15614,
+  vram_free_mib: 7727,
+  prompt_chunk: 8192,
+  elastic: true,
+};
+
+describe("fetchVram", () => {
+  it("the vram block of /v1/status", async () => {
+    const { srv, url } = await startFake("strata-vram-status", {
+      "/v1/status": (_r, res) => json(res, 200, { loaded: true, vram: vramFigures }),
+    });
+    try {
+      expect(await server.fetchVram(cfg("strata-vram-status", url))).toEqual(vramFigures);
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
+  it("no vram block (engine down, or no such route) → null", async () => {
+    const { srv, url } = await startFake("strata-vram-absent", {
+      "/v1/status": (_r, res) => json(res, 200, { loaded: false, vram: { elastic: true } }),
+    });
+    try {
+      expect(await server.fetchVram(cfg("strata-vram-absent", url))).toBeNull();
+      expect(await server.fetchVram(cfg("strata-vram-dead", "http://127.0.0.1:1"))).toBeNull();
+    } finally {
+      await closeServer(srv);
+    }
+  });
+});
+
+describe("setVramReserve", () => {
+  it("POST /v1/vram with the MiB asked for, and the engine's new figures back", async () => {
+    const { srv, url, seen } = await startFake("strata-vram-set", {
+      "/v1/vram": (r, res) => json(res, 200, { status: "ok", ...vramFigures }),
+    });
+    try {
+      const out = await server.setVramReserve(cfg("strata-vram-set-a", url), 6144);
+      expect(out.status).toBe("ok");
+      expect(out.expert_slots).toBe(3397);
+      expect(JSON.parse(seen[0].body!)).toEqual({ reserve_mib: 6144 });
+      expect(seen[0].method).toBe("POST");
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
+  it("null rides to the engine (its own default comes back), 0 says so", async () => {
+    const { srv, url, seen } = await startFake("strata-vram-null", {
+      "/v1/vram": (r, res) =>
+        json(res, 200, { status: "not loaded", reserve_mib: JSON.parse(r.body!).reserve_mib, note: "applied when the model loads" }),
+    });
+    try {
+      const back = await server.setVramReserve(cfg("strata-vram-null-a", url), null);
+      expect(JSON.parse(seen[0].body!)).toEqual({ reserve_mib: null });
+      expect(back.note).toBe("applied when the model loads");
+      await server.setVramReserve(cfg("strata-vram-null-a", url), 0);
+      expect(JSON.parse(seen[1].body!)).toEqual({ reserve_mib: 0 });
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
+  it("an engine that cannot resize says so", async () => {
+    const { srv, url } = await startFake("strata-vram-veto", {
+      "/v1/vram": (_r, res) => json(res, 400, { error: { message: "this engine cannot resize its VRAM use (--vram-elastic)" } }),
+    });
+    try {
+      await expect(server.setVramReserve(cfg("strata-vram-veto-a", url), 3000))
+        .rejects.toThrow("--vram-elastic");
+    } finally {
+      await closeServer(srv);
+    }
+  });
+});
+
+describe("parseVramArg", () => {
+  it("bare shows, off/0 keeps nothing, default asks the config, a number keeps it", () => {
+    expect(server.parseVramArg("")).toEqual({ show: true });
+    expect(server.parseVramArg("off")).toEqual({ mib: 0 });
+    expect(server.parseVramArg("0")).toEqual({ mib: 0 });
+    expect(server.parseVramArg("default")).toEqual({ mib: null });
+    expect(server.parseVramArg("6144")).toEqual({ mib: 6144 });
+    expect(server.parseVramArg(" 6_144 ")).toEqual({ mib: 6144 });
+  });
+  it("nothing else counts", () => {
+    for (const bad of ["6 GiB", "-1", "1.5", "all", "off 2048"]) expect(server.parseVramArg(bad)).toBeNull();
+  });
+});
+
+describe("formatVram", () => {
+  it("the reserve, what the expert cache has left itself, what is free", () => {
+    expect(server.formatVram(vramFigures)).toBe(
+      "keeps 6144 MiB free · expert cache 3397/8042 slots (6.5/15.2 GiB) · 7727 MiB free on the card",
+    );
+    expect(server.formatVram({ ...vramFigures, reserve_mib: 0 })).toContain("keeps nothing free");
+    // the engine's per-segment rounding can put "used" a couple MiB over the ceiling — never print that
+    expect(server.formatVram({ ...vramFigures, reserve_mib: 0, expert_slots: 8042, expert_slots_full: 8042,
+      expert_cache_mib: 15616, expert_cache_full_mib: 15614 })).toContain("slots (15.2/15.2 GiB)");
+  });
+  it("figures an unloaded engine leaves out, plus its note", () => {
+    expect(server.formatVram({ reserve_mib: 6144, status: "not loaded", note: "applied when the model loads" })).toBe(
+      "keeps 6144 MiB free · applied when the model loads",
+    );
+    expect(server.formatVram({ reserve_mib: null })).toBe("reserve: the engine's own");
+  });
+});

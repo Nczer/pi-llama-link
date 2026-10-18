@@ -128,6 +128,31 @@ describe("buildStatusLines", () => {
     expect(lines.some((l) => l.includes("← active"))).toBe(false);
   });
 
+  it("a Strata server gets the VRAM it keeps for other programs, under the server", async () => {
+    const stub = http.createServer((req, res) => {
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/health") res.end(JSON.stringify({ status: "ok", model: "one", loaded: true }));
+      else if (req.url === "/models") res.end(JSON.stringify({ data: [] }));
+      else if (req.url === "/v1/status")
+        res.end(JSON.stringify({ loaded: true, vram: { reserve_mib: 6144, expert_slots: 3397, expert_slots_full: 8042, expert_cache_mib: 6656, expert_cache_full_mib: 15614, vram_free_mib: 7727, elastic: true } }));
+      else { res.statusCode = 404; res.end(); }
+    });
+    await new Promise<void>((r) => stub.listen(0, "127.0.0.1", r));
+    try {
+      const lines = await buildStatusLines(undefined, [
+        {
+          server: { id: "local-strata", name: "Strata", url: `http://127.0.0.1:${(stub.address() as any).port}` },
+          ready: true,
+          mode: "single",
+          models: [],
+        },
+      ]);
+      expect(lines[1]).toBe("  VRAM: keeps 6144 MiB free · expert cache 3397/8042 slots (6.5/15.2 GiB) · 7727 MiB free on the card");
+    } finally {
+      await new Promise<void>((r) => stub.close(() => r()));
+    }
+  });
+
   it("empty single-mode server → No model loaded", async () => {
     // A ready-but-empty server is reachable in production; /props must
     // answer, so use a live stub instead of an unreachable URL.

@@ -66,6 +66,10 @@ import {
   loadModelAndWait,
   unloadModelOnServer,
   detectServer,
+  parseVramArg,
+  fetchVram,
+  setVramReserve,
+  formatVram,
   ModelInspector,
   matchModel,
   isAutoExposedCacheEntry,
@@ -845,6 +849,47 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
   );
 }
 
+/** `/llama-vram` — the VRAM a Strata engine keeps free for other GPU programs, live. */
+async function vramCommand(ctx: ExtensionCommandContext, arg: string): Promise<void> {
+  const req = parseVramArg(arg);
+  if (!req) {
+    ctx.ui.notify(`/llama-vram: <MiB> keeps that much free, "off" keeps nothing, "default" gives back the config's ask — not "${arg}"`, "error");
+    return;
+  }
+  const servers = resolveServers();
+  const kinds = await Promise.all(servers.map((s) => detectServer(s)));
+  const strata = servers.filter((_s, i) => kinds[i].kind === "strata");
+  if (strata.length === 0) {
+    ctx.ui.notify(
+      servers.length
+        ? `${EXT_LABEL}: only Strata shares VRAM with other programs — llama.cpp servers have no such knob`
+        : `${EXT_LABEL}: no server configured`,
+      "error",
+    );
+    return;
+  }
+  const provider = (ctx.model as any)?.provider;
+  const target = strata.find((s) => s.id === provider) ?? (strata.length === 1 ? strata[0] : undefined);
+  if (!target) {
+    ctx.ui.notify(
+      `${EXT_LABEL}: ${strata.map((s) => s.name).join(", ")} serve Strata, and the current model is neither — switch to one first`,
+      "error",
+    );
+    return;
+  }
+  if ("show" in req) {
+    const v = await fetchVram(target);
+    ctx.ui.notify(v ? `${target.name}: ${formatVram(v)}` : `${target.name}: no VRAM figures — is it started with "vram_elastic": true?`, "info");
+    return;
+  }
+  try {
+    const v = await setVramReserve(target, req.mib);
+    ctx.ui.notify(`${target.name}: ${formatVram(v)}`, "info");
+  } catch (err) {
+    ctx.ui.notify(`${target.name}: ${(err as Error).message}`, "error");
+  }
+}
+
 export default function llamaLinkExtension(pi: ExtensionAPI) {
   // Register one native provider per configured server, for THIS runtime: the
   // bookkeeping is this closure's, so every factory run (one per session
@@ -948,6 +993,13 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
         versionLine ?? `llama-server exited with code ${result.code}`,
         versionLine ? "info" : "error",
       );
+    },
+  });
+
+  pi.registerCommand("llama-vram", {
+    description: "Show or move the VRAM Strata keeps free for other GPU programs",
+    handler: async (args: string, ctx: ExtensionCommandContext) => {
+      await vramCommand(ctx, args.trim());
     },
   });
 
