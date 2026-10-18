@@ -76,7 +76,7 @@ describe("buildBorderDynamic", () => {
 
 describe("buildStatusLines", () => {
   const routerServer: ServerInfo = {
-    server: { id: "llama-cpp", name: "Local (127.0.0.1:8080)", url: "http://127.0.0.1:1" },
+    server: { id: "local-1", name: "Local 1 (127.0.0.1:8080)", url: "http://127.0.0.1:1" },
     ready: true,
     mode: "router",
     models: [
@@ -93,17 +93,17 @@ describe("buildStatusLines", () => {
     ],
   };
   const offlineServer: ServerInfo = {
-    server: { id: "llama-cpp-remote", name: "Remote (r:1)", url: "http://r:1" },
+    server: { id: "local-2", name: "Local 2 (r:1)", url: "http://r:1" },
     ready: false,
     models: [],
   };
 
   it("lists loaded models (alias name, ctx, active marker) and the model catalog", async () => {
-    const lines = await buildStatusLines({ id: "short", provider: "llama-cpp" } as any, [
+    const lines = await buildStatusLines({ id: "short", provider: "local-1" } as any, [
       routerServer,
       offlineServer,
     ]);
-    expect(lines[0]).toBe("Local (127.0.0.1:8080)");
+    expect(lines[0]).toBe("Local 1 (127.0.0.1:8080)");
     expect(lines[1]).toBe("  🟢 short (loaded) ✓ active");
     expect(lines[2]).toBe("     Context: 1,024 tokens · Input: text, image");
     // auto-exposed cache entry is filtered from the catalog
@@ -111,11 +111,11 @@ describe("buildStatusLines", () => {
     expect(lines.some((l) => l === "    🟢 short ← active")).toBe(true);
     // offline server rendered last
     expect(lines[lines.length - 2]).toBe("");
-    expect(lines[lines.length - 1]).toBe("Remote (r:1) — ⬛ offline");
+    expect(lines[lines.length - 1]).toBe("Local 2 (r:1) — ⬛ offline");
   });
 
   it("sampling line goes under the active model only", async () => {
-    const lines = await buildStatusLines({ id: "short", provider: "llama-cpp" } as any, [routerServer], "Sampling [off]: temp 0.80 · top_k 40");
+    const lines = await buildStatusLines({ id: "short", provider: "local-1" } as any, [routerServer], "Sampling [off]: temp 0.80 · top_k 40");
     expect(lines[3]).toBe("     Sampling [off]: temp 0.80 · top_k 40");
     expect(lines.filter((l) => l.includes("Sampling [")).length).toBe(1);
   });
@@ -141,7 +141,7 @@ describe("buildStatusLines", () => {
     try {
       const lines = await buildStatusLines(undefined, [
         {
-          server: { id: "llama-cpp", name: "Local", url: `http://127.0.0.1:${(server.address() as any).port}` },
+          server: { id: "local-1", name: "Local", url: `http://127.0.0.1:${(server.address() as any).port}` },
           ready: true,
           mode: "single",
           models: [],

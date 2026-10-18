@@ -20,20 +20,22 @@ Requires Pi ≥ 0.81.0 (`registerNativeProvider`, first tag v0.81.0).
 
 ## Servers
 
-One local server always present. Remote server is opt-in.
+Two endpoint **slots**, named for the endpoint rather than the stack behind it
+(`local-1` always present; `local-2` opt-in) — a slot keeps its id and its
+`llama-metadata.json` tuning when the backend changes (llama-server, Strata, …).
 
 | Provider ID | Default | Configurable |
 |-------------|---------|--------------|
-| `llama-cpp` | `http://127.0.0.1:9931` | Yes (see below) |
-| `llama-cpp-remote` | None (opt-in) | Yes (`remoteUrl`) |
+| `local-1` | `http://127.0.0.1:9931` | Yes (see below) |
+| `local-2` | None (opt-in) | Yes (`secondaryUrl`) |
 
-### URL Resolution (local server)
+### URL Resolution (`local-1`)
 
 Priority order: `LLAMA_SERVER_URL` env → `serverUrl` setting → `127.0.0.1:9931`.
 
-### URL Resolution (remote server)
+### URL Resolution (`local-2`)
 
-`remoteUrl` setting → omitted if not set. Set to `""` to explicitly disable.
+`secondaryUrl` setting → omitted if not set. Set to `""` to explicitly disable.
 
 ## Settings
 
@@ -42,7 +44,7 @@ Priority order: `LLAMA_SERVER_URL` env → `serverUrl` setting → `127.0.0.1:99
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `serverUrl` | `http://127.0.0.1:9931` | Local server URL (overridden by env var) |
-| `remoteUrl` | None | Remote server URL (opt-in) |
+| `secondaryUrl` | None | Second server URL (opt-in) — fills the `local-2` slot |
 
 Loading is all-or-nothing: pi auto-scans `~/.pi/agent/extensions/`, so to silence the extension move its folder out (e.g. `llama-link.disabled`) and `/reload`, or run `pi --no-extensions`.
 
@@ -128,7 +130,7 @@ The session-start probe reuses a single `/models` fetch per server for the loade
 
 - **Notice per loaded model**: `Llama.cpp: {model} {status} on {server}` — suffixed `— current model` when it matches the model Pi has selected
 - **Unreachable server owning the current model** → `Llama.cpp: {server} unreachable — current model {provider}/{id}` (without it the session starts on a dead model with no explanation)
-- **Auto-switch** when Pi's current llama model is *unusable* — its own server doesn't answer, or it isn't loaded there — while some reachable server has a model loaded (skipped while a load is in flight): it switches and reports `Llama.cpp: switched to {model} on {server} — {reason}`. Candidates come from **any** reachable server, so a dead local server plus a loaded remote model still switches. The pick is deterministic: a model on the current model's own server first (switching inside one server changes less than switching servers), otherwise probe order — server order as configured, then that server's own model-list order. Server state is re-probed *before* the switch: a load may have finished (minutes for big models), a model may have unloaded, or a down server may have come back since the announce, so the switch is skipped when the current model is now loaded or the candidate isn't. Headless modes (`hasUI` false) do nothing — `ctx.ui.notify` is a no-op there, and changing the model of a run nobody is watching is worse than leaving it alone
+- **Auto-switch** when Pi's current llama model is *unusable* — its own server doesn't answer, or it isn't loaded there — while some reachable server has a model loaded (skipped while a load is in flight): it switches and reports `Llama.cpp: switched to {model} on {server} — {reason}`. Candidates come from **any** reachable server, so a dead slot plus a model loaded on the other slot still switches. The pick is deterministic: a model on the current model's own server first (switching inside one server changes less than switching servers), otherwise probe order — server order as configured, then that server's own model-list order. Server state is re-probed *before* the switch: a load may have finished (minutes for big models), a model may have unloaded, or a down server may have come back since the announce, so the switch is skipped when the current model is now loaded or the candidate isn't. Headless modes (`hasUI` false) do nothing — `ctx.ui.notify` is a no-op there, and changing the model of a run nobody is watching is worse than leaving it alone
 - **Model switch plumbing** (used by both `/llama-load` and the session-start switch): `ctx.modelRegistry.refresh({ providers: [id] })` re-runs that provider's `refreshModels` (no `/reload` needed), then `pi.setModel()` switches. Alias ids are the registry ids, so a server model is found by its alias directly.
 
 ## Thinking Support
@@ -156,7 +158,7 @@ record at catalog build** — Pi's normal request path applies it, exactly as
 with any model `samplingParams`:
 
 ```json
-"llama-cpp": {
+"local-1": {
   "Qwen3.8-27B": {
     "tuning": {
       "samplingParams": { "temperature": 0.7 },
@@ -270,8 +272,8 @@ The `/llama-model` overlay shows per-server:
 - **Metrics requires `--metrics`**: `/metrics` returns 501 if server started without `--metrics` flag. Gracefully degrades (shows nothing).
 - **Slots may be disabled**: `/slots` can be disabled with `--no-slots`. Gracefully degrades.
 - **Context size is never invented**: it comes from `/models` `status.args` (`--ctx-size`, `-c`, `-ctx`, `--fit-ctx`) or `meta.n_ctx`/`n_ctx_train`. When the server reports none, the last size the stored catalog recorded is kept; if there is none, the field is left out (Pi applies its own default). `/llama-model` shows `Context: unknown`.
-- **Remote is opt-in**: no default remote URL. Must be set explicitly in `settings-ext.json` (`llama-link` namespace).
-- **Provider IDs**: both `llama-server` and `llama-cpp` are accepted for unload checks.
+- **Second slot is opt-in**: no default `secondaryUrl`. Must be set explicitly in `settings-ext.json` (`llama-link` namespace).
+- **Provider IDs**: `PROVIDER_IDS` (`local-1`, `local-2`) is what unload checks and the provider-ownership guards compare against; ids are slot names, so the backend behind a slot is irrelevant to them.
 - **Multi-server**: `rpc` takes a `ServerConfig`, not a global URL. All helpers are per-server.
 - **V1 models ID matching**: `/v1/models` reports real ids only (and may return full paths); match by checking if ID ends with the model id from `/models`.
 - **Aliases as Pi ids**: the catalog uses each model's first alias as the id when present; `/llama-load <alias>`, status display, and `/llama-unload` all resolve aliases against the server's `/models` data.

@@ -1,7 +1,7 @@
 /**
  * server.ts — llama.cpp server interaction layer.
  *
- *  • settings-driven server resolution (local/remote) + per-server auth
+ *  • settings-driven server resolution (local-1/local-2 slots) + per-server auth
  *  • JSON RPC + SSE HTTP clients
  *  • endpoint helpers (slots, metrics, v1 models, load)
  *  • load-wait state machine (SSE hints + /models polling)
@@ -18,7 +18,9 @@ import { loadExtSettings, agentDir } from "./ext-settings";
 
 export const PROVIDER_NAME = "Llama.cpp";
 export const API_KEY_PLACEHOLDER = "sk-placeholder";
-export const PROVIDER_IDS = ["llama-cpp", "llama-cpp-remote", "llama-server"];
+// Slot ids, not engine names: what persists across a config edit is the
+// endpoint, not the stack serving it (llama-server, Strata, …).
+export const PROVIDER_IDS = ["local-1", "local-2"];
 const apiKeyCache = new Map<string, string>();
 const kindCache = new Map<string, ServerKindInfo>();
 const RPC_TIMEOUT = 2000; // 2s timeout for all server requests
@@ -44,12 +46,12 @@ export interface ServerInfo {
  *  settings-ext.json (defaults materialized on first load). */
 export interface LlamaLinkSettings {
   serverUrl: string;
-  remoteUrl: string | null;
+  secondaryUrl: string | null;
 }
 
 export const LLAMA_LINK_DEFAULTS: LlamaLinkSettings = {
   serverUrl: "http://127.0.0.1:9931",
-  remoteUrl: null,
+  secondaryUrl: null,
 };
 
 // ── Types ───────────────────────────────────────────────────────────────
@@ -207,9 +209,9 @@ export function resolveLocalUrl(): string {
   return (envOverride || settings.serverUrl || "http://127.0.0.1:9931").replace(/\/+$/, "");
 }
 
-export function resolveRemoteUrl(): string | undefined {
+export function resolveSecondaryUrl(): string | undefined {
   const settings = loadSettings();
-  const raw = settings.remoteUrl;
+  const raw = settings.secondaryUrl;
   if (!raw) return undefined;
   return raw.replace(/\/+$/, "");
 }
@@ -217,15 +219,15 @@ export function resolveRemoteUrl(): string | undefined {
 export function resolveServers(): ServerConfig[] {
   const localUrl = resolveLocalUrl();
   const servers: ServerConfig[] = [
-    { id: "llama-cpp", name: `Local (${localUrl.replace(/^https?:\/\//, "")})`, url: localUrl },
+    { id: "local-1", name: `Local 1 (${localUrl.replace(/^https?:\/\//, "")})`, url: localUrl },
   ];
 
-  const remoteUrl = resolveRemoteUrl();
-  if (remoteUrl) {
+  const secondaryUrl = resolveSecondaryUrl();
+  if (secondaryUrl) {
     servers.push({
-      id: "llama-cpp-remote",
-      name: `Remote (${remoteUrl.replace(/^https?:\/\//, "")})`,
-      url: remoteUrl,
+      id: "local-2",
+      name: `Local 2 (${secondaryUrl.replace(/^https?:\/\//, "")})`,
+      url: secondaryUrl,
     });
   }
 

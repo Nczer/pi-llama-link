@@ -110,30 +110,30 @@ describe("clampLevel", () => {
 describe("effectiveLevel", () => {
   const settings = {
     defaultThinkingLevel: "medium",
-    modelThinkingLevels: { "llama-cpp/m1": "xhigh", "llama-cpp/m2": "max" },
+    modelThinkingLevels: { "local-1/m1": "xhigh", "local-1/m2": "max" },
   };
   it("per-model default wins over the global one", () => {
-    expect(effectiveLevel(fullModel, "llama-cpp", "m1", settings, "low")).toEqual({
+    expect(effectiveLevel(fullModel, "local-1", "m1", settings, "low")).toEqual({
       level: "xhigh",
       source: "per-model default",
     });
   });
   it("global default, then the current session level", () => {
-    expect(effectiveLevel(fullModel, "llama-cpp", "nope", settings, "low").source).toBe("global default");
-    expect(effectiveLevel(fullModel, "llama-cpp", "nope", {}, "low")).toEqual({
+    expect(effectiveLevel(fullModel, "local-1", "nope", settings, "low").source).toBe("global default");
+    expect(effectiveLevel(fullModel, "local-1", "nope", {}, "low")).toEqual({
       level: "low",
       source: "current session",
     });
   });
   it("reports the level pi actually runs when settings ask for an unexposed one", () => {
     // m2 asks for "max", the model does not expose it → pi clamps down to high
-    expect(effectiveLevel(reasoningModel, "llama-cpp", "m2", settings, "low")).toEqual({
+    expect(effectiveLevel(reasoningModel, "local-1", "m2", settings, "low")).toEqual({
       level: "high",
       source: "per-model default",
       clampedFrom: "max",
     });
     // non-reasoning model: everything collapses to "off"
-    expect(effectiveLevel(flatModel, "llama-cpp", "m1", settings, "low").level).toBe("off");
+    expect(effectiveLevel(flatModel, "local-1", "m1", settings, "low").level).toBe("off");
   });
 });
 
@@ -292,10 +292,10 @@ describe("provenance labels", () => {
 
 describe("readOverride / carriesSampling", () => {
   it("readOverride returns both containers (missing → undefined fields)", () => {
-    const config = { providers: { "llama-cpp": { modelOverrides: { m1: { samplingParams: { top_k: 20 } } } } } };
-    expect(readOverride(config, "llama-cpp", "m1")).toEqual({ samplingParams: { top_k: 20 }, samplingParamsByThinkingLevel: undefined });
-    expect(readOverride(config, "llama-cpp", "nope")).toBeUndefined();
-    expect(readOverride({}, "llama-cpp", "m1")).toBeUndefined();
+    const config = { providers: { "local-1": { modelOverrides: { m1: { samplingParams: { top_k: 20 } } } } } };
+    expect(readOverride(config, "local-1", "m1")).toEqual({ samplingParams: { top_k: 20 }, samplingParamsByThinkingLevel: undefined });
+    expect(readOverride(config, "local-1", "nope")).toBeUndefined();
+    expect(readOverride({}, "local-1", "m1")).toBeUndefined();
   });
   it("carriesSampling", () => {
     expect(carriesSampling({ samplingParamsByThinkingLevel: { off: {} } })).toBe(true);

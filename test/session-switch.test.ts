@@ -60,9 +60,9 @@ afterAll(() => {
 
 const DEAD = "http://127.0.0.1:1"; // connection refused
 
-function useSettings(serverUrl: string, remoteUrl: string | null): void {
+function useSettings(serverUrl: string, secondaryUrl: string | null): void {
   writeFileSync(join(agentDir, "settings-ext.json"), JSON.stringify({
-    "llama-link": { serverUrl, remoteUrl },
+    "llama-link": { serverUrl, secondaryUrl },
   }));
   server.resetSettingsCache();
 }
@@ -124,19 +124,19 @@ describe("session-start switch", () => {
   it("switches to a loaded model on another server when the current one is unreachable", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(DEAD, live);
-    const r = await run({ provider: "llama-cpp", id: "m1" });
+    const r = await run({ provider: "local-1", id: "m1" });
 
-    expect(r.notices).toContain(`warning: Llama.cpp: Local (${portOf(DEAD)}) unreachable — current model llama-cpp/m1`);
+    expect(r.notices).toContain(`warning: Llama.cpp: Local 1 (${portOf(DEAD)}) unreachable — current model local-1/m1`);
     expect(r.notices).toContain(
-      `info: Llama.cpp: switched to m2 on Remote (${portOf(live)}) — current model m1 is on Local (${portOf(DEAD)}), which is unreachable`,
+      `info: Llama.cpp: switched to m2 on Local 2 (${portOf(live)}) — current model m1 is on Local 1 (${portOf(DEAD)}), which is unreachable`,
     );
-    expect(r.setModels).toEqual(["llama-cpp-remote/m2"]);
+    expect(r.setModels).toEqual(["local-2/m2"]);
   });
 
   it("never asks — the switch is a notification, not a dialog", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(DEAD, live);
-    const r = await run({ provider: "llama-cpp", id: "m1" });
+    const r = await run({ provider: "local-1", id: "m1" });
     expect(r.dialog).toBeUndefined();
   });
 
@@ -145,25 +145,25 @@ describe("session-start switch", () => {
     const own = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     const remote = await fakeRouter({ m3: "loaded" });
     useSettings(own, remote);
-    const r = await run({ provider: "llama-cpp", id: "m1" });
-    expect(r.setModels).toEqual(["llama-cpp/m2"]);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual(["local-1/m2"]);
     expect(r.notices).toContain(
-      `info: Llama.cpp: switched to m2 on Local (${portOf(own)}) — current model m1 is not loaded on Local (${portOf(own)})`,
+      `info: Llama.cpp: switched to m2 on Local 1 (${portOf(own)}) — current model m1 is not loaded on Local 1 (${portOf(own)})`,
     );
   });
 
   it("switches same-server when the current model simply isn't loaded", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(live, null);
-    const r = await run({ provider: "llama-cpp", id: "m1" });
-    expect(r.setModels).toEqual(["llama-cpp/m2"]);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual(["local-1/m2"]);
     expect(r.notices.some((n) => /unreachable/.test(n))).toBe(false);
   });
 
   it("headless switches nothing and says nothing (notify is a no-op there)", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(DEAD, live);
-    const r = await run({ provider: "llama-cpp", id: "m1" }, undefined, undefined, false);
+    const r = await run({ provider: "local-1", id: "m1" }, undefined, undefined, false);
     expect(r.setModels).toEqual([]);
     expect(r.notices).toEqual([]);
   });
@@ -171,16 +171,16 @@ describe("session-start switch", () => {
   it("switches nothing when the current model is loaded where it belongs", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(live, null);
-    const r = await run({ provider: "llama-cpp", id: "m2" });
+    const r = await run({ provider: "local-1", id: "m2" });
     expect(r.dialog).toBeUndefined();
     expect(r.setModels).toEqual([]);
-    expect(r.notices).toContain(`info: Llama.cpp: m2 loaded on Local (${portOf(live)}) — current model`);
+    expect(r.notices).toContain(`info: Llama.cpp: m2 loaded on Local 1 (${portOf(live)}) — current model`);
   });
 
   it("waits instead of switching while the current model is still loading", async () => {
     const live = await fakeRouter({ m1: "loading", m2: "loaded" });
     useSettings(live, null);
-    const r = await run({ provider: "llama-cpp", id: "m1" });
+    const r = await run({ provider: "local-1", id: "m1" });
     expect(r.dialog).toBeUndefined();
     expect(r.setModels).toEqual([]);
   });
@@ -191,7 +191,7 @@ describe("session-start switch", () => {
     const r = await run({ provider: "anthropic", id: "claude" });
     expect(r.dialog).toBeUndefined();
     expect(r.setModels).toEqual([]);
-    expect(r.notices).toContain(`info: Llama.cpp: m2 loaded on Remote (${portOf(live)})`);
+    expect(r.notices).toContain(`info: Llama.cpp: m2 loaded on Local 2 (${portOf(live)})`);
     expect(r.notices.some((n) => /unreachable/.test(n))).toBe(false);
   });
 });
@@ -200,36 +200,36 @@ describe("/llama-load server choice", () => {
   it("falls back to the reachable server when the pinned one is down", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(DEAD, live);
-    const r = await run({ provider: "llama-cpp", id: "m1" }, ["llama-load", "m1"]);
-    expect(r.notices).toContain(`warning: Local (${portOf(DEAD)}) unreachable — using Remote (${portOf(live)})`);
-    expect(r.notices).toContain(`info: Loaded m1 on Remote (${portOf(live)})`);
-    expect(r.setModels).toEqual(["llama-cpp-remote/m1"]);
+    const r = await run({ provider: "local-1", id: "m1" }, ["llama-load", "m1"]);
+    expect(r.notices).toContain(`warning: Local 1 (${portOf(DEAD)}) unreachable — using Local 2 (${portOf(live)})`);
+    expect(r.notices).toContain(`info: Loaded m1 on Local 2 (${portOf(live)})`);
+    expect(r.setModels).toEqual(["local-2/m1"]);
   });
 
   it("loads an explicit id on the server that actually has it", async () => {
     const a = await fakeRouter({ a1: "unloaded" });
     const b = await fakeRouter({ b1: "unloaded" });
     useSettings(a, b);
-    const r = await run({ provider: "llama-cpp", id: "a1" }, ["llama-load", "b1"]);
-    expect(r.notices).toContain(`info: b1 is on Remote (${portOf(b)}), not Local (${portOf(a)}) — loading there`);
-    expect(r.setModels).toEqual(["llama-cpp-remote/b1"]);
+    const r = await run({ provider: "local-1", id: "a1" }, ["llama-load", "b1"]);
+    expect(r.notices).toContain(`info: b1 is on Local 2 (${portOf(b)}), not Local 1 (${portOf(a)}) — loading there`);
+    expect(r.setModels).toEqual(["local-2/b1"]);
   });
 
   it("asks which server when the pinned provider is absent and both answer", async () => {
     const a = await fakeRouter({ a1: "unloaded" });
     const b = await fakeRouter({ b1: "unloaded" });
     useSettings(a, b);
-    // "llama-server" is a legacy provider id that no configured server owns
-    const r = await run({ provider: "llama-server", id: "a1" }, ["llama-load", "a1"]);
+    // "local-3" is a stale provider id that no configured server owns
+    const r = await run({ provider: "local-3", id: "a1" }, ["llama-load", "a1"]);
     expect(r.dialog?.question).toBe("Load model on which server:");
-    expect(r.dialog?.options).toEqual([`Local (${portOf(a)})`, `Remote (${portOf(b)})`]);
-    expect(r.setModels).toEqual(["llama-cpp/a1"]);
+    expect(r.dialog?.options).toEqual([`Local 1 (${portOf(a)})`, `Local 2 (${portOf(b)})`]);
+    expect(r.setModels).toEqual(["local-1/a1"]);
   });
 
   it("errors when no configured server answers", async () => {
     useSettings(DEAD, "http://127.0.0.1:2");
-    const r = await run({ provider: "llama-cpp", id: "m1" }, ["llama-load", "m1"]);
-    expect(r.notices).toContain(`error: Local (${portOf(DEAD)}) unreachable`);
+    const r = await run({ provider: "local-1", id: "m1" }, ["llama-load", "m1"]);
+    expect(r.notices).toContain(`error: Local 1 (${portOf(DEAD)}) unreachable`);
     expect(r.setModels).toEqual([]);
   });
 });
@@ -270,8 +270,8 @@ describe("provider registration per extension instance", () => {
 
     const first = instance();
     const second = instance();
-    expect(first.registered).toEqual(["llama-cpp", "llama-cpp-remote"]);
-    expect(second.registered).toEqual(["llama-cpp", "llama-cpp-remote"]);
+    expect(first.registered).toEqual(["local-1", "local-2"]);
+    expect(second.registered).toEqual(["local-1", "local-2"]);
   });
 
   it("still dedupes within one instance (session_start re-reconciles)", async () => {
@@ -281,6 +281,6 @@ describe("provider registration per extension instance", () => {
 
     const inst = instance();
     await startSession(inst);
-    expect(inst.registered).toEqual(["llama-cpp", "llama-cpp-remote"]);
+    expect(inst.registered).toEqual(["local-1", "local-2"]);
   });
 });

@@ -117,7 +117,7 @@ describe("watcher lifecycle (local HTTP server)", () => {
     return pred();
   };
 
-  const cfg = (url: string) => ({ id: "llama-cpp", name: "Local", url });
+  const cfg = (url: string) => ({ id: "local-1", name: "Local", url });
 
   const glueFor = (seen: Array<string | undefined>): watch.WatchGlue => ({
     getTheme: () => theme,

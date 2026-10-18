@@ -27,8 +27,8 @@ describe("readModelsJson", () => {
   afterAll(() => rmSync(modelsFile, { force: true }));
 
   it("reads a plain file", () => {
-    writeFileSync(modelsFile, JSON.stringify({ providers: { "llama-cpp": { modelOverrides: { m1: { samplingParams: { top_k: 20 } } } } } }));
-    expect(mj.readModelsJson()).toEqual({ providers: { "llama-cpp": { modelOverrides: { m1: { samplingParams: { top_k: 20 } } } } } });
+    writeFileSync(modelsFile, JSON.stringify({ providers: { "local-1": { modelOverrides: { m1: { samplingParams: { top_k: 20 } } } } } }));
+    expect(mj.readModelsJson()).toEqual({ providers: { "local-1": { modelOverrides: { m1: { samplingParams: { top_k: 20 } } } } } });
   });
 
   it("comments, BOM and trailing commas read the way pi reads them", () => {

@@ -145,7 +145,7 @@ describe("slot progress", () => {
   });
 
   it("aggregates remaining across every active slot, not just the last one", async () => {
-    const inspector = new server.ModelInspector({ id: "llama-cpp", name: "Local", url: "http://127.0.0.1:8080" });
+    const inspector = new server.ModelInspector({ id: "local-1", name: "Local", url: "http://127.0.0.1:8080" });
     (inspector as any).cachedSlots.set("", [
       { is_processing: true, n_ctx: 8192, next_token: [{ n_decoded: 100, n_remain: 900 }] },
       { is_processing: true, n_ctx: 8192, next_token: [{ n_decoded: 200, n_remain: 800 }] },
@@ -156,7 +156,7 @@ describe("slot progress", () => {
 
   it("contextSize reports null for a model the server did not report", () => {
     const inspector = new server.ModelInspector(
-      { id: "llama-cpp", name: "Local", url: "http://127.0.0.1:8080" },
+      { id: "local-1", name: "Local", url: "http://127.0.0.1:8080" },
       { data: [{ id: "m1", meta: { n_ctx: 4096 } }], mode: "single" },
     );
     expect(inspector.contextSize("m1")).toBe(4096);
@@ -197,57 +197,59 @@ describe("resolveServers", () => {
   it("no settings file → single local server at the default url", () => {
     const servers = server.resolveServers();
     expect(servers).toHaveLength(1);
-    expect(servers[0].id).toBe("llama-cpp");
+    expect(servers[0].id).toBe("local-1");
     expect(servers[0].url).toBe("http://127.0.0.1:9931");
-    expect(servers[0].name).toBe("Local (127.0.0.1:9931)");
+    expect(servers[0].name).toBe("Local 1 (127.0.0.1:9931)");
   });
 
-  it("settings remoteUrl adds a remote server (trailing slash stripped)", () => {
-    writeFileSync(join(agentDir, "settings-ext.json"), JSON.stringify({ "llama-link": { remoteUrl: "http://remote:9999/" } }));
+  it("settings secondaryUrl adds the second server (trailing slash stripped)", () => {
+    writeFileSync(join(agentDir, "settings-ext.json"), JSON.stringify({ "llama-link": { secondaryUrl: "http://backup:9999/" } }));
     server.resetSettingsCache();
     const servers = server.resolveServers();
-    expect(servers.map((s) => s.id)).toEqual(["llama-cpp", "llama-cpp-remote"]);
-    expect(servers[1].url).toBe("http://remote:9999");
-    expect(servers[1].name).toBe("Remote (remote:9999)");
+    expect(servers.map((s) => s.id)).toEqual(["local-1", "local-2"]);
+    expect(servers[1].url).toBe("http://backup:9999");
+    expect(servers[1].name).toBe("Local 2 (backup:9999)");
   });
 
   it("LLAMA_SERVER_URL env overrides the local url", () => {
     process.env.LLAMA_SERVER_URL = "http://override:1234//";
     const servers = server.resolveServers();
     expect(servers[0].url).toBe("http://override:1234");
-    expect(servers[0].name).toBe("Local (override:1234)");
+    expect(servers[0].name).toBe("Local 1 (override:1234)");
     delete process.env.LLAMA_SERVER_URL;
   });
 });
 
 describe("resolveApiKey", () => {
   it("placeholder when auth.json is absent (and cached thereafter)", () => {
-    expect(server.resolveApiKey("llama-cpp")).toBe(server.API_KEY_PLACEHOLDER);
+    expect(server.resolveApiKey("local-1")).toBe(server.API_KEY_PLACEHOLDER);
     // Cache is per-session: a later auth.json must not change this id's key
-    writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "llama-cpp": { key: "k-cpp" } }));
-    expect(server.resolveApiKey("llama-cpp")).toBe(server.API_KEY_PLACEHOLDER);
+    writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "local-1": { key: "k-cpp" } }));
+    expect(server.resolveApiKey("local-1")).toBe(server.API_KEY_PLACEHOLDER);
   });
 
   it("server-specific key wins, then any known provider key", () => {
-    expect(server.resolveApiKey("llama-cpp-remote")).toBe("k-cpp");
-    writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "llama-server": { key: "k-srv" } }));
-    expect(server.resolveApiKey("llama-server")).toBe("k-srv");
+    // auth.json (written above) has local-1 only: local-2 falls back to it
+    expect(server.resolveApiKey("local-2")).toBe("k-cpp");
+    writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "local-1": { key: "k-srv" } }));
+    server.clearCaches(); // both ids above are cached from this session's first read
+    expect(server.resolveApiKey("local-1")).toBe("k-srv");
   });
 });
 
 describe("hasStoredCredential", () => {
   it("true only for a well-formed api_key credential under the exact id", () => {
     writeFileSync(join(agentDir, "auth.json"), JSON.stringify({
-      "llama-cpp": { type: "api_key", key: "k" },
-      "llama-cpp-remote": { type: "api_key" }, // no key
-      "llama-server": { type: "oauth", access: "a", refresh: "r", expires: 1 }, // not api_key
+      "local-1": { type: "api_key", key: "k" },
+      "local-2": { type: "api_key" }, // no key
+      "local-3": { type: "oauth", access: "a", refresh: "r", expires: 1 }, // not api_key (stale slot id)
       "other": { key: "no-type" }, // pi rejects entries without type
     }));
-    expect(server.hasStoredCredential("llama-cpp")).toBe(true);
-    expect(server.hasStoredCredential("llama-cpp-remote")).toBe(false);
-    expect(server.hasStoredCredential("llama-server")).toBe(false);
+    expect(server.hasStoredCredential("local-1")).toBe(true);
+    expect(server.hasStoredCredential("local-2")).toBe(false);
+    expect(server.hasStoredCredential("local-3")).toBe(false);
     expect(server.hasStoredCredential("other")).toBe(false);
     rmSync(join(agentDir, "auth.json"));
-    expect(server.hasStoredCredential("llama-cpp")).toBe(false);
+    expect(server.hasStoredCredential("local-1")).toBe(false);
   });
 });

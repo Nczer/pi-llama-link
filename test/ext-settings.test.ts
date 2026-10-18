@@ -7,7 +7,7 @@ import { loadExtSettings, patchExtSettings } from "../ext-settings";
 let dir: string;
 let file: string;
 
-const DEFAULTS = { serverUrl: "http://127.0.0.1:9931", remoteUrl: null };
+const DEFAULTS = { serverUrl: "http://127.0.0.1:9931", secondaryUrl: null };
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "llama-link-test-"));
@@ -29,9 +29,9 @@ describe("loadExtSettings", () => {
   });
 
   it("writes back materialized keys without clobbering other extensions", () => {
-    writeFileSync(file, JSON.stringify({ "other-ext": { keep: true }, "llama-link": { remoteUrl: "http://r:1" } }));
+    writeFileSync(file, JSON.stringify({ "other-ext": { keep: true }, "llama-link": { secondaryUrl: "http://r:1" } }));
     const s = loadExtSettings("llama-link", DEFAULTS, file);
-    expect(s.remoteUrl).toBe("http://r:1");
+    expect(s.secondaryUrl).toBe("http://r:1");
     const raw = JSON.parse(readFileSync(file, "utf8"));
     expect(raw["other-ext"]).toEqual({ keep: true });
     expect(raw["llama-link"].serverUrl).toBe("http://127.0.0.1:9931");
@@ -65,10 +65,10 @@ describe("patchExtSettings", () => {
   });
 
   it("deletes keys patched to undefined", () => {
-    writeFileSync(file, JSON.stringify({ "llama-link": { remoteUrl: "http://x" } }));
-    patchExtSettings("llama-link", { remoteUrl: undefined }, file);
+    writeFileSync(file, JSON.stringify({ "llama-link": { secondaryUrl: "http://x" } }));
+    patchExtSettings("llama-link", { secondaryUrl: undefined }, file);
     const raw = JSON.parse(readFileSync(file, "utf8"));
-    expect(raw["llama-link"].remoteUrl).toBeUndefined();
+    expect(raw["llama-link"].secondaryUrl).toBeUndefined();
   });
 
   it("a patch that changes nothing leaves the file alone", async () => {
@@ -80,8 +80,8 @@ describe("patchExtSettings", () => {
   });
 
   it("creates the namespace when absent", () => {
-    patchExtSettings("llama-link", { remoteUrl: "http://r:1" }, file);
+    patchExtSettings("llama-link", { secondaryUrl: "http://r:1" }, file);
     const raw = JSON.parse(readFileSync(file, "utf8"));
-    expect(raw["llama-link"]).toEqual({ remoteUrl: "http://r:1" });
+    expect(raw["llama-link"]).toEqual({ secondaryUrl: "http://r:1" });
   });
 });

@@ -31,27 +31,27 @@ describe("loadMetadataOverlay", () => {
   });
 
   it("parses the persisted file", () => {
-    writeFileSync(metadataFile, JSON.stringify({ "llama-cpp": { "m1": { contextWindow: 4096 } } }));
-    expect(md.loadMetadataOverlay()).toEqual({ "llama-cpp": { "m1": { contextWindow: 4096 } } });
+    writeFileSync(metadataFile, JSON.stringify({ "local-1": { "m1": { contextWindow: 4096 } } }));
+    expect(md.loadMetadataOverlay()).toEqual({ "local-1": { "m1": { contextWindow: 4096 } } });
     rmSync(metadataFile);
   });
 });
 
 describe("persistModelMetadata", () => {
   it("an identical re-persist does not rewrite the file", async () => {
-    writeFileSync(metadataFile, JSON.stringify({ "llama-cpp": { "m1": { thinking: "toggle" } } }));
+    writeFileSync(metadataFile, JSON.stringify({ "local-1": { "m1": { thinking: "toggle" } } }));
     const before = statSync(metadataFile).mtimeMs;
     await new Promise((r) => setTimeout(r, 20));
-    md.persistModelMetadata("llama-cpp", "m1", { thinking: "toggle" });
+    md.persistModelMetadata("local-1", "m1", { thinking: "toggle" });
     md.flushMetadataWrite();
     expect(statSync(metadataFile).mtimeMs).toBe(before);
     rmSync(metadataFile);
   });
   it("merges into existing entries (no full replace)", () => {
-    writeFileSync(metadataFile, JSON.stringify({ "llama-cpp": { "m1": { thinking: "toggle" } } }));
-    md.persistModelMetadata("llama-cpp", "m1", { contextWindow: 8192 });
+    writeFileSync(metadataFile, JSON.stringify({ "local-1": { "m1": { thinking: "toggle" } } }));
+    md.persistModelMetadata("local-1", "m1", { contextWindow: 8192 });
     md.flushMetadataWrite();
-    expect(JSON.parse(readFileSync(metadataFile, "utf-8"))["llama-cpp"]["m1"]).toEqual({
+    expect(JSON.parse(readFileSync(metadataFile, "utf-8"))["local-1"]["m1"]).toEqual({
       thinking: "toggle",
       contextWindow: 8192,
     });
@@ -62,23 +62,23 @@ describe("persistModelMetadata", () => {
 describe("migrateMetadataKeys", () => {
   it("re-keys real ids to alias ids, alias-keyed entries win", () => {
     const overlay: md.ModelMetadata = {
-      "llama-cpp": {
+      "local-1": {
         "real-a": { contextWindow: 100 },
         "alias-b": { contextWindow: 200 }, // pre-existing alias entry
         "real-b": { contextWindow: 300 },
       },
     };
     const apiIds = new Map([["real-a", "alias-a"], ["real-b", "alias-b"]]);
-    expect(md.migrateMetadataKeys(overlay, "llama-cpp", apiIds)).toBe(true);
-    expect(overlay["llama-cpp"]).toEqual({
+    expect(md.migrateMetadataKeys(overlay, "local-1", apiIds)).toBe(true);
+    expect(overlay["local-1"]).toEqual({
       "alias-a": { contextWindow: 100 },
       "alias-b": { contextWindow: 200 },
     });
   });
 
   it("no change when ids are unchanged or server unknown", () => {
-    const overlay: md.ModelMetadata = { "llama-cpp": { "a": {} } };
-    expect(md.migrateMetadataKeys(overlay, "llama-cpp", new Map([["a", "a"]]))).toBe(false);
+    const overlay: md.ModelMetadata = { "local-1": { "a": {} } };
+    expect(md.migrateMetadataKeys(overlay, "local-1", new Map([["a", "a"]]))).toBe(false);
     expect(md.migrateMetadataKeys(overlay, "other", new Map([["x", "y"]]))).toBe(false);
   });
 });
@@ -86,15 +86,15 @@ describe("migrateMetadataKeys", () => {
 describe("cleanupStaleMetadata", () => {
   it("prunes removed models, keeps unreachable servers, drops empty entries", () => {
     const overlay: md.ModelMetadata = {
-      "llama-cpp": { "kept": {}, "gone": {} },
-      "llama-cpp-remote": { "whatever": {} }, // unreachable — untouched
-      "llama-server": {}, // reachable but no valid models
+      "local-1": { "kept": {}, "gone": {} },
+      "local-2": { "whatever": {} }, // unreachable — untouched
+      "local-3": {}, // reachable but no valid models
     };
-    const valid = new Map([["llama-cpp", new Set(["kept"])]]);
-    md.cleanupStaleMetadata(overlay, valid, ["llama-cpp", "llama-server"]);
+    const valid = new Map([["local-1", new Set(["kept"])]]);
+    md.cleanupStaleMetadata(overlay, valid, ["local-1", "local-3"]);
     expect(overlay).toEqual({
-      "llama-cpp": { kept: {} },
-      "llama-cpp-remote": { whatever: {} },
+      "local-1": { kept: {} },
+      "local-2": { whatever: {} },
     });
   });
 });
@@ -103,7 +103,7 @@ describe("applyMetadataOverlay", () => {
   it("effort entry → thinking config with levels/aliases/off", () => {
     const model: Record<string, any> = { id: "m1" };
     const overlay: md.ModelMetadata = {
-      "llama-cpp": {
+      "local-1": {
         "m1": {
           thinking: "effort",
           effortLevels: ["xhigh", "medium", "low"],
@@ -112,7 +112,7 @@ describe("applyMetadataOverlay", () => {
         },
       },
     };
-    md.applyMetadataOverlay(model, "llama-cpp", overlay);
+    md.applyMetadataOverlay(model, "local-1", overlay);
     expect(model.reasoning).toBe(true);
     expect(model.thinkingLevelMap.off).toBe("none"); // off path enabled
     expect(model.compat.chatTemplateKwargs["enable_thinking"]).toBeDefined();
@@ -121,9 +121,9 @@ describe("applyMetadataOverlay", () => {
   it("toggle entry → enable_thinking toggle; contextWindow overrides both caps", () => {
     const model: Record<string, any> = { id: "m1", contextWindow: 4096, maxTokens: 4096 };
     const overlay: md.ModelMetadata = {
-      "llama-cpp": { "m1": { thinking: "toggle", contextWindow: 32768 } },
+      "local-1": { "m1": { thinking: "toggle", contextWindow: 32768 } },
     };
-    md.applyMetadataOverlay(model, "llama-cpp", overlay);
+    md.applyMetadataOverlay(model, "local-1", overlay);
     expect(model.compat.chatTemplateKwargs["enable_thinking"]).toEqual({ "$var": "thinking.enabled" });
     expect(model.contextWindow).toBe(32768);
     expect(model.maxTokens).toBe(32768);
@@ -131,14 +131,14 @@ describe("applyMetadataOverlay", () => {
 
   it("no entry → model untouched", () => {
     const model: Record<string, any> = { id: "unknown" };
-    md.applyMetadataOverlay(model, "llama-cpp", { "llama-cpp": {} });
+    md.applyMetadataOverlay(model, "local-1", { "local-1": {} });
     expect(model).toEqual({ id: "unknown" });
   });
 
   it("tuning is baked into the model record (flat + per-level)", () => {
     const model: Record<string, any> = { id: "m1", samplingParams: { temperature: 0.9 } };
     const overlay: md.ModelMetadata = {
-      "llama-cpp": {
+      "local-1": {
         "m1": {
           tuning: {
             samplingParams: { top_k: 20 },
@@ -147,7 +147,7 @@ describe("applyMetadataOverlay", () => {
         },
       },
     };
-    md.applyMetadataOverlay(model, "llama-cpp", overlay);
+    md.applyMetadataOverlay(model, "local-1", overlay);
     expect(model.samplingParams).toEqual({ top_k: 20 }); // replaced, not merged
     expect(model.samplingParamsByThinkingLevel).toEqual({ high: { temperature: 0.3 } });
   });
@@ -186,7 +186,7 @@ describe("discoverModelMetadata (integration, local HTTP server)", () => {
   });
 
   it("fetches /props, classifies the style, persists, and triggers onUpdated", async () => {
-    await md.discoverModelMetadata("llama-cpp", "disc-model", {
+    await md.discoverModelMetadata("local-1", "disc-model", {
       notify: (msg) => { seen.push({ notify: msg }); },
       onStatus: (s) => { seen.push({ status: s }); },
       onUpdated: () => { seen.push({ updated: true }); },
@@ -194,7 +194,7 @@ describe("discoverModelMetadata (integration, local HTTP server)", () => {
     expect(requests).toBe(1);
     md.flushMetadataWrite();
     const stored = JSON.parse(readFileSync(metadataFile, "utf-8"));
-    expect(stored["llama-cpp"]["disc-model"]).toEqual({
+    expect(stored["local-1"]["disc-model"]).toEqual({
       thinking: "toggle",
       contextWindow: 12345,
     });
@@ -202,7 +202,7 @@ describe("discoverModelMetadata (integration, local HTTP server)", () => {
   });
 
   it("does not re-fetch an already-discovered model", async () => {
-    await md.discoverModelMetadata("llama-cpp", "disc-model");
+    await md.discoverModelMetadata("local-1", "disc-model");
     expect(requests).toBe(1);
   });
 

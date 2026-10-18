@@ -28,7 +28,7 @@ afterAll(() => {
 
 // ── Fixtures ────────────────────────────────────────────────────────────
 
-const SERVER = "llama-cpp";
+const SERVER = "local-1";
 
 const MODELS: serverMod.ModelsDataProperty[] = [
   {
@@ -210,7 +210,7 @@ describe("buildModels: capability overlay", () => {
   });
 
   it("overlay keyed by another server does not apply", () => {
-    expect(byId(build(MODELS, { "llama-cpp-remote": OVERLAY[SERVER] }), "qwen").reasoning).toBe(false);
+    expect(byId(build(MODELS, { "local-2": OVERLAY[SERVER] }), "qwen").reasoning).toBe(false);
   });
 });
 
@@ -379,11 +379,11 @@ describe("native provider: refreshModels", () => {
 
   it("a vanished server keeps its stored catalog without touching the network", async () => {
     // The server id is no longer in the live config
-    const server = { id: "llama-cpp-remote", name: "Gone", url: "http://127.0.0.1:1" };
+    const server = { id: "local-2", name: "Gone", url: "http://127.0.0.1:1" };
     const p = provider.createLlamaLinkProvider(server);
     const storedModels = [
       {
-        id: "m1", name: "m1", provider: "llama-cpp-remote", api: "openai-completions",
+        id: "m1", name: "m1", provider: "local-2", api: "openai-completions",
         baseUrl: "http://127.0.0.1:1/v1", input: ["text"], reasoning: false,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       },
@@ -397,11 +397,11 @@ describe("native provider: refreshModels", () => {
 
   it("restored store gets the current metadata tuning re-baked", async () => {
     provider.clearCatalogStash();
-    const server = { id: "llama-cpp-remote", name: "Gone", url: "http://127.0.0.1:1" };
+    const server = { id: "local-2", name: "Gone", url: "http://127.0.0.1:1" };
     const p = provider.createLlamaLinkProvider(server);
     const storedModels = [
       {
-        id: "m1", name: "m1", provider: "llama-cpp-remote", api: "openai-completions",
+        id: "m1", name: "m1", provider: "local-2", api: "openai-completions",
         baseUrl: "http://127.0.0.1:1/v1", input: ["text"], reasoning: false,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         samplingParams: { temperature: 0.9 }, // the tuning as baked when the store was written
@@ -412,7 +412,7 @@ describe("native provider: refreshModels", () => {
       // The overlay is the source of truth for the tuning: it was edited
       // after the store was written, and a vanished server has no fetch path
       writeFileSync(metaFile, JSON.stringify({
-        "llama-cpp-remote": { m1: { tuning: { samplingParams: { temperature: 0.3 } } } },
+        "local-2": { m1: { tuning: { samplingParams: { temperature: 0.3 } } } },
       }));
       const ctx = makeContext({ stored: { models: storedModels, checkedAt: 1 } });
       await p.refreshModels(ctx);
@@ -450,7 +450,7 @@ describe("native provider: auth", () => {
   });
 
   it("check is undefined for a vanished server", async () => {
-    const p: any = provider.createLlamaLinkProvider({ id: "llama-cpp-remote", name: "Gone", url: "http://127.0.0.1:1" });
+    const p: any = provider.createLlamaLinkProvider({ id: "local-2", name: "Gone", url: "http://127.0.0.1:1" });
     await expect(p.auth.apiKey.check({ ctx: {}, signal: new AbortController().signal })).resolves.toBeUndefined();
   });
 });

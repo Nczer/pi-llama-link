@@ -237,7 +237,7 @@ export async function discoverModelMetadata(
 
     if (!response.ok) {
       discoveredMetadata.add(key); // don't retry + notify on every response
-      hooks?.notify?.(`[llama-cpp] /props for ${modelId} returned ${response.status}`, "error");
+      hooks?.notify?.(`[llama-link] /props for ${modelId} returned ${response.status}`, "error");
       return;
     }
 
@@ -285,7 +285,7 @@ export async function discoverModelMetadata(
     const msg = err.name === "AbortError" ? "timeout" : err.message;
     discoveredMetadata.add(key); // don't retry + notify on every response
     hooks?.onStatus?.(undefined);
-    hooks?.notify?.(`[llama-cpp] /props for ${modelId} failed: ${msg}`, "error");
+    hooks?.notify?.(`[llama-link] /props for ${modelId} failed: ${msg}`, "error");
   } finally {
     clearTimeout(timer);
     pendingMetadata.delete(key);
