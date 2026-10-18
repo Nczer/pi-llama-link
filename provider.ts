@@ -4,7 +4,10 @@
  * The builder (buildModels, resolveApiIds, filterExposed) turns one
  * server's live model list into pi model records. It is pure — the
  * metadata overlay and the previous catalog (pi's stored catalog) are
- * passed in — so it is fixture-testable.
+ * passed in — so it is fixture-testable. modelsFromMetadata is the
+ * same kind of builder over the ext's own metadata store: it stands in
+ * for a live list when a server answers nothing and pi has no stored
+ * catalog for it.
  *
  * The native provider (pi ≥ 0.81.0) wraps the builder: pi registers it
  * once and calls refreshModels() on registry refreshes; the result is
@@ -172,6 +175,11 @@ function consumeStash(serverId: string): ServerInfo | undefined {
   return info;
 }
 
+/** Read the stash without ending the cycle (the restore decision runs first). */
+function peekStash(serverId: string): ServerInfo | undefined {
+  return catalogStash.get(serverId);
+}
+
 /** One /models fetch for a single server (one gatherServers() entry). */
 async function fetchServerInfo(server: ServerConfig): Promise<ServerInfo> {
   try {
@@ -198,6 +206,31 @@ function toPiModel(server: ServerConfig, m: BuiltModel): Model<"openai-completio
     provider: server.id,
     baseUrl: server.url + "/v1",
   } as Model<"openai-completions">;
+}
+
+/**
+ * Last-known models for a server Pi has no stored catalog for: the models this
+ * extension has already served a Pi model for, i.e. the `llama-metadata.json`
+ * keys of that server (the store is never pruned for a server that did not
+ * answer, so they survive an outage). Capability overlay, context size and
+ * tuning are recorded there, so the records are complete except for input
+ * modalities — text is all that is known, and the next live `/models` read
+ * corrects it.
+ */
+export function modelsFromMetadata(
+  server: ServerConfig,
+  overlay: ModelMetadata,
+): Model<"openai-completions">[] {
+  return Object.keys(overlay[server.id] ?? {}).map((id) => {
+    const entry: BuiltModel = {
+      id,
+      input: ["text"],
+      reasoning: false,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    applyMetadataOverlay(entry, server.id, overlay);
+    return toPiModel(server, entry);
+  });
 }
 
 /**
@@ -261,15 +294,36 @@ export function createLlamaLinkProvider(server: ServerConfig): Provider<"openai-
         restored = context.stored.models
           .filter((m) => m.provider === server.id && m.api === "openai-completions")
           .map((m) => m as Model<"openai-completions">);
-        if (!(await context.publish({ update: () => { models = restored; } }))) return;
-        const retuned = reapplyTuning(restored as Array<Record<string, any>>, server.id, loadMetadataOverlay());
-        if (retuned !== restored) {
-          restored = retuned as Model<"openai-completions">[];
-          await context.publish({
-            persist: { models: restored, checkedAt: Date.now() },
-            update: () => { models = restored; },
-          });
-        }
+      }
+
+      // No store entry and no live list this cycle (the store was cleared, the
+      // provider id changed, or every session so far ran while the server was
+      // down) → rebuild from what the extension already knows about the
+      // server's models. An unreachable slot then keeps its models registered,
+      // so Pi restores the session's model instead of falling back to another
+      // provider with a "Could not restore model" warning. Persisted: it also
+      // repairs the store, and the first live read replaces it.
+      const stashedLive = peekStash(server.id);
+      const liveListAtHand = !!stashedLive?.ready && stashedLive.models.length > 0;
+      const recovered =
+        restored.length === 0 && !!live && !liveListAtHand
+          ? modelsFromMetadata(live, loadMetadataOverlay())
+          : [];
+      if (recovered.length > 0) restored = recovered;
+
+      const published = await context.publish({
+        persist: recovered.length > 0 ? { models: recovered, checkedAt: Date.now() } : undefined,
+        update: () => { models = restored; },
+      });
+      if (!published) return;
+
+      const retuned = reapplyTuning(restored as Array<Record<string, any>>, server.id, loadMetadataOverlay());
+      if (retuned !== restored) {
+        restored = retuned as Model<"openai-completions">[];
+        await context.publish({
+          persist: { models: restored, checkedAt: Date.now() },
+          update: () => { models = restored; },
+        });
       }
 
       if (context.signal.aborted) return;

@@ -360,6 +360,42 @@ describe("native provider: refreshModels", () => {
     }
   });
 
+  it("no stored catalog + server down → the models known from metadata are rebuilt and persisted", async () => {
+    // Pi's store has no entry for the slot (it was cleared, the provider id
+    // changed, or every run so far found the server down). Without a rebuild
+    // pi has no model to restore and falls back to another provider with a
+    // "Could not restore model" warning.
+    const savedUrl = process.env.LLAMA_SERVER_URL;
+    const metaFile = join(home, ".pi", "agent", "llama-metadata.json");
+    process.env.LLAMA_SERVER_URL = "http://127.0.0.1:1"; // dead port
+    try {
+      writeFileSync(metaFile, JSON.stringify({
+        [SERVER]: {
+          "qwen": { thinking: "toggle", contextWindow: 32768 },
+          "bare": {},
+        },
+      }));
+      const server = serverMod.resolveServers()[0];
+      const p = provider.createLlamaLinkProvider(server);
+
+      const ctx = makeContext(); // no stored catalog
+      await p.refreshModels(ctx);
+
+      const models = p.getModels();
+      expect(models.map((m) => m.id)).toEqual(["qwen", "bare"]);
+      expect(models[0].baseUrl).toBe("http://127.0.0.1:1/v1");
+      expect(models[0].contextWindow).toBe(32768);
+      expect(models[0].reasoning).toBe(true); // overlay still applies
+      expect(models[1].contextWindow).toBeUndefined(); // never invented
+
+      const persisted = ctx.published.find((pub) => pub.persist);
+      expect(persisted?.persist.models).toEqual(models); // store repaired
+    } finally {
+      process.env.LLAMA_SERVER_URL = savedUrl;
+      rmSync(metaFile, { force: true });
+    }
+  });
+
   it("unchanged catalog → no persistence", async () => {
     provider.clearCatalogStash();
     const server = serverMod.resolveServers()[0];

@@ -126,9 +126,9 @@ describe("session-start switch", () => {
     useSettings(DEAD, live);
     const r = await run({ provider: "local-1", id: "m1" });
 
-    expect(r.notices).toContain(`warning: llama-link: Local 1 (${portOf(DEAD)}) unreachable — current model local-1/m1`);
+    expect(r.notices).toContain(`info: llama-link: Local 1 (${portOf(DEAD)}) not available`);
     expect(r.notices).toContain(
-      `info: llama-link: switched to m2 on Local 2 (${portOf(live)}) — current model m1 is on Local 1 (${portOf(DEAD)}), which is unreachable`,
+      `info: llama-link: switched to m2 on Local 2 (${portOf(live)}) — current model m1 is on Local 1 (${portOf(DEAD)}), which is not available`,
     );
     expect(r.setModels).toEqual(["local-2/m2"]);
   });
@@ -185,14 +185,17 @@ describe("session-start switch", () => {
     expect(r.setModels).toEqual([]);
   });
 
-  it("announces loaded models but never switches for a non-llama current model", async () => {
+  it("announces loaded models and the dead slot but never switches for a non-llama current model", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(DEAD, live);
     const r = await run({ provider: "anthropic", id: "claude" });
     expect(r.dialog).toBeUndefined();
     expect(r.setModels).toEqual([]);
     expect(r.notices).toContain(`info: llama-link: m2 loaded on Local 2 (${portOf(live)})`);
-    expect(r.notices.some((n) => /unreachable/.test(n))).toBe(false);
+    // A slot that does not answer is announced whoever the current model is —
+    // plainly, because its models stay registered from the last known catalog.
+    expect(r.notices).toContain(`info: llama-link: Local 1 (${portOf(DEAD)}) not available`);
+    expect(r.notices.some((n) => /^(warning|error):/.test(n))).toBe(false);
   });
 });
 

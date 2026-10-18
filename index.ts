@@ -439,10 +439,12 @@ interface LoadedCandidate {
 /**
  * Announce loaded models at session start so the user can see at a glance
  * whether the server's loaded model is the one Pi has selected.
- * The current model is unusable when its own server doesn't answer or it
- * isn't loaded there; then every loaded model on a reachable server is a
- * switch candidate (an unloaded-but-free server is not a conflict, and
- * neither is a load still in flight).
+ * A slot that does not answer is announced too — plainly, its models stay
+ * registered from the last known catalog, so the line only states why they
+ * cannot serve requests. The current model is unusable when its own server
+ * doesn't answer or it isn't loaded there; then every loaded model on a
+ * reachable server is a switch candidate (an unloaded-but-free server is not a
+ * conflict, and neither is a load still in flight).
  */
 async function announceLoadedModels(
   serverInfo: ServerInfo[],
@@ -455,12 +457,8 @@ async function announceLoadedModels(
   const llamaCurrent = !!currentId && PROVIDER_IDS.includes(currentProvider);
 
   const own = llamaCurrent ? serverInfo.find((s) => s.server.id === currentProvider) : undefined;
-  if (own && !own.ready) {
-    // Without this the session starts on a dead model with no explanation
-    ctx.ui.notify(
-      `${EXT_LABEL}: ${own.server.name} unreachable — current model ${currentProvider}/${currentId}`,
-      "warning",
-    );
+  for (const { server, ready } of serverInfo) {
+    if (!ready) ctx.ui.notify(`${EXT_LABEL}: ${server.name} not available`, "info");
   }
 
   const ownInspector = own?.ready && own.mode
@@ -497,7 +495,7 @@ async function announceLoadedModels(
   // Nothing loaded anywhere → no conflict to resolve
   if (candidates.length === 0) return;
   const reason = own && !own.ready
-    ? `current model ${currentId} is on ${own.server.name}, which is unreachable`
+    ? `current model ${currentId} is on ${own.server.name}, which is not available`
     : `current model ${currentId} is not loaded${own ? ` on ${own.server.name}` : ""}`;
   await autoSwitchToLoaded(pi, ctx, candidates, { provider: currentProvider, id: currentId }, reason);
 }

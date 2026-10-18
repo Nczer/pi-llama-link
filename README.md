@@ -68,14 +68,22 @@ a provider refresh *consumes* the stash instead of re-fetching: **one
 
 - **Server down / offline**: Pi's stored catalog is restored as-is, no
   network, no write — a down server keeps its last known models (the same
-  behavior Pi's built-in provider has).
+  behavior Pi's built-in provider has). With **no stored catalog** for that
+  slot either (Pi's cache was cleared, the provider id changed, or every run so
+  far found the server down), the catalog is rebuilt from `llama-metadata.json`
+  — the models the extension has already served a Pi model for, with their
+  context size, thinking support and tuning — and persisted, so the slot keeps
+  its models registered instead of leaving Pi without the session's current
+  model (Pi would then fall back to another provider and warn `Could not
+  restore model …`). Only their input modalities are unknown — text is assumed,
+  and the first live `/models` read replaces the rebuilt records.
 - **Pi's offline mode (`PI_OFFLINE=1`)**: Pi registers providers without
   network, but the extension's own session-start probe still runs (it is
   extension code, not a provider refresh) and stashes the catalog; the
   provider's refresh consumes the stash and publishes — so with the server
   reachable, a fresh session rebuilds Pi's catalog cache even under
-  `PI_OFFLINE=1`. Only a *truly* unreachable server with no stored catalog
-  shows an empty model list, and that lasts until one online run.
+  `PI_OFFLINE=1`. A *truly* unreachable server with no stored catalog still
+  lists its models through the `llama-metadata.json` rebuild above.
 - **Registration is per extension instance, and reconciled again at
   `session_start`**: Pi replaces the session (`/nn`, `/resume`, fork, `/reload`)
   by building a fresh model runtime and re-running the extension factory from its
@@ -131,7 +139,7 @@ A live line in the status bar — the same slot as model loading — while the p
 The session-start probe reuses a single `/models` fetch per server for the loaded-model notice and the auto-switch:
 
 - **Notice per loaded model**: `llama-link: {model} {status} on {server}` — suffixed `— current model` when it matches the model Pi has selected
-- **Unreachable server owning the current model** → `llama-link: {server} unreachable — current model {provider}/{id}` (without it the session starts on a dead model with no explanation)
+- **Unreachable server** → `llama-link: {server} not available` (plain, one line per slot that did not answer whoever the current model is — its models stay registered from the last known catalog, so the line explains why they cannot serve requests rather than reporting a failure)
 - **Auto-switch** when Pi's current local model is *unusable* — its own server doesn't answer, or it isn't loaded there — while some reachable server has a model loaded (skipped while a load is in flight): it switches and reports `llama-link: switched to {model} on {server} — {reason}`. Candidates come from **any** reachable server, so a dead slot plus a model loaded on the other slot still switches. The pick is deterministic: a model on the current model's own server first (switching inside one server changes less than switching servers), otherwise probe order — server order as configured, then that server's own model-list order. Server state is re-probed *before* the switch: a load may have finished (minutes for big models), a model may have unloaded, or a down server may have come back since the announce, so the switch is skipped when the current model is now loaded or the candidate isn't. Headless modes (`hasUI` false) do nothing — `ctx.ui.notify` is a no-op there, and changing the model of a run nobody is watching is worse than leaving it alone
 - **Model switch plumbing** (used by both `/llama-load` and the session-start switch): `ctx.modelRegistry.refresh({ providers: [id] })` re-runs that provider's `refreshModels` (no `/reload` needed), then `pi.setModel()` switches. Alias ids are the registry ids, so a server model is found by its alias directly.
 
@@ -238,7 +246,7 @@ persisted `/props` metadata.
 **Modules**
 
 - `index.ts` — pi glue: hooks, commands, TUI (status overlay), inflight-watch lifecycle, registration reconcile, model switching (`switchPiModel`/`switchToLoaded`, session-start `autoSwitchToLoaded`), the `/llama-sampling` UI
-- `provider.ts` — the native provider: pure model builder (alias ids, context fallback, capability overlay, tuning bake, HF-cache filtering), `refreshModels` (stored restore → stashed/fresh `/models` → diff → publish), `auth` (no-network check, credential → env → key → `local`), `stream`/`streamSimple` delegated to `@earendil-works/pi-ai/compat`, the catalog stash
+- `provider.ts` — the native provider: pure model builder (alias ids, context fallback, capability overlay, tuning bake, HF-cache filtering), `modelsFromMetadata` (rebuild a catalog from `llama-metadata.json` when a server answers nothing and Pi has no stored entry), `refreshModels` (stored restore → stashed/fresh `/models` → diff → publish), `auth` (no-network check, credential → env → key → `local`), `stream`/`streamSimple` delegated to `@earendil-works/pi-ai/compat`, the catalog stash
 - `server.ts` — server layer: server resolution + per-server auth, `rpc()` JSON client + SSE stream parsing, endpoint helpers (`fetchSlots`/`fetchMetrics`/`fetchV1Models`/`loadModel`), `detectMode`, `resolveContextSize`, load-wait state machine (`loadModelAndWait`, reports raw `LoadProgressState` — never display text), cached `ModelInspector`. No pi runtime dependency.
 - `metadata.ts` — per-server:model metadata (thinking style, context window, sampling tuning) persisted to `llama-metadata.json`: debounced store, key migration + stale pruning, overlay application (baked into model records), lazy `/props` discovery
 - `models-json.ts` — read-only, pi-tolerant reader for `~/.pi/agent/models.json` (comments/BOM/trailing commas, the way pi reads it); the only use is the hand-written `modelOverrides` layer the sampling UI shows and yields to
