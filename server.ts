@@ -435,16 +435,60 @@ export interface VramStatus {
   prompt_chunk?: number;
 }
 
-/** One GET /v1/status read, no engine process touched. null when the server has no figures to give:
- *  a llama.cpp server, Strata without --vram-elastic, or an engine that is not running (its block then
- *  carries only "elastic"). */
-export async function fetchVram(server: ServerConfig): Promise<VramStatus | null> {
+/** One GET /v1/status read, no engine process touched: the engine's VRAM figures plus what the card totals.
+ * `figures` is null when there are none to give: a llama.cpp server, Strata without --vram-elastic, or an
+ * engine that is not running (its block then carries only "elastic"). */
+export interface VramView {
+  figures: VramStatus | null;
+  totalMib: number | null;
+}
+
+export async function readVram(server: ServerConfig): Promise<VramView> {
   try {
-    const v = (await rpc<{ vram?: VramStatus }>(server, "/v1/status")).vram;
-    return v && (typeof v.reserve_mib !== "undefined" || typeof v.expert_slots === "number") ? v : null;
+    const st = await rpc<{
+      vram?: VramStatus;
+      machine?: { gpu?: { total_mib?: number | null } | null } | null;
+    }>(server, "/v1/status");
+    const v = st.vram;
+    return {
+      figures: v && (typeof v.reserve_mib !== "undefined" || typeof v.expert_slots === "number") ? v : null,
+      totalMib: typeof st.machine?.gpu?.total_mib === "number" ? st.machine.gpu.total_mib : null,
+    };
   } catch {
-    return null;
+    return { figures: null, totalMib: null };
   }
+}
+
+export async function fetchVram(server: ServerConfig): Promise<VramStatus | null> {
+  return (await readVram(server)).figures;
+}
+
+/** A picker row: apply `mib` (null = the config's ask), or ask for a number first. */
+export type VramChoice =
+  | { kind: "set"; mib: number | null; label: string }
+  | { kind: "custom"; label: string };
+
+/** The `/llama-vram` menu: card-relative toggles, the config's own ask, a custom number. A card whose total the
+ *  server does not report gets no fractions — no invented ladder. `●` marks what the engine does right now. */
+export function vramChoices(figures: VramStatus | null, totalMib: number | null): VramChoice[] {
+  // undefined when the engine gave no figures at all: then nothing is marked, because nothing is known
+  const now = figures && typeof figures.reserve_mib !== "undefined" ? figures.reserve_mib : undefined;
+  const rows: VramChoice[] = [
+    { kind: "set", mib: 0, label: `keep nothing free — the whole card for inference${now === 0 ? " ●" : ""}` },
+  ];
+  if (typeof totalMib === "number" && totalMib > 0) {
+    for (const [share, frac] of [["\u00bc", 0.25], ["\u00bd", 0.5], ["\u00be", 0.75]] as const) {
+      const mib = Math.round(totalMib * frac);
+      rows.push({ kind: "set", mib, label: `keep ${mib} MiB free — ${share} of the card's ${totalMib} MiB${now === mib ? " ●" : ""}` });
+    }
+  }
+  rows.push({
+    kind: "set",
+    mib: null,
+    label: `back to what the run config asks (its "vram_reserve", else the engine's own)${now === null ? " ●" : ""}`,
+  });
+  rows.push({ kind: "custom", label: "a number of MiB of my own \u2026" });
+  return rows;
 }
 
 /** Move the reserve now (the expert cache shrinks or grows within ~100 ms). `mib` null:

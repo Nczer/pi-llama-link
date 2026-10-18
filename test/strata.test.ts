@@ -288,6 +288,17 @@ describe("fetchVram", () => {
     }
   });
 
+  it("the card's total rides along for the menu's fractions", async () => {
+    const { srv, url } = await startFake("strata-vram-total", {
+      "/v1/status": (_r, res) => json(res, 200, { loaded: true, vram: vramFigures, machine: { gpu: { total_mib: 24564 } } }),
+    });
+    try {
+      expect(await server.readVram(cfg("strata-vram-total", url))).toEqual({ figures: vramFigures, totalMib: 24564 });
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
   it("no vram block (engine down, or no such route) → null", async () => {
     const { srv, url } = await startFake("strata-vram-absent", {
       "/v1/status": (_r, res) => json(res, 200, { loaded: false, vram: { elastic: true } }),
@@ -343,6 +354,24 @@ describe("setVramReserve", () => {
     } finally {
       await closeServer(srv);
     }
+  });
+});
+
+describe("vramChoices", () => {
+  const total = 24564;
+  it("card-relative toggles, the config's ask, and a custom row", () => {
+    const rows = server.vramChoices({ reserve_mib: 0, expert_slots: 8042 }, total);
+    expect(rows.map((r) => r.kind)).toEqual(["set", "set", "set", "set", "set", "custom"]);
+    expect(rows[0].label).toBe("keep nothing free — the whole card for inference ●");   // what it does now
+    expect(rows.slice(1, 4).map((r) => (r as { mib: number }).mib)).toEqual([6141, 12282, 18423]);
+    expect(rows[1].label).toContain("keep 6141 MiB free");
+    expect(rows[1].label).not.toContain("●");
+    expect(rows[4]).toEqual({ kind: "set", mib: null, label: `back to what the run config asks (its "vram_reserve", else the engine's own)` });
+  });
+  it("no card total reported → no fractions, and nothing is marked", () => {
+    const rows = server.vramChoices(null, null);
+    expect(rows.map((r) => r.kind)).toEqual(["set", "set", "custom"]);
+    expect(rows.every((r) => !r.label.includes("●"))).toBe(true);   // nothing known, nothing marked
   });
 });
 

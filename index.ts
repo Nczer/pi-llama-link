@@ -68,6 +68,8 @@ import {
   detectServer,
   parseVramArg,
   fetchVram,
+  readVram,
+  vramChoices,
   setVramReserve,
   formatVram,
   ModelInspector,
@@ -849,6 +851,43 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
   );
 }
 
+/** The `/llama-vram` menu: read the figures, pick, apply, stay open with fresh figures (so the cache visibly
+ *  shrinks and grows); Esc leaves. A runtime reserve dies with the engine process, which the header says. */
+async function vramMenu(ctx: ExtensionCommandContext, target: ServerConfig): Promise<void> {
+  for (;;) {
+    const view = await readVram(target);
+    const header = [
+      `${EXT_LABEL} · ${target.name}`,
+      view.figures ? formatVram(view.figures) : `${target.name}: no VRAM figures — is it started with "vram_elastic": true?`,
+      "the move is live (the expert cache gives way in ~100 ms); it lasts until the engine process stops",
+    ].join("\n");
+    const choices = vramChoices(view.figures, view.totalMib);
+    const picked = await ctx.ui.select(header, choices.map((c) => c.label));
+    const chosen = choices.find((c) => c.label === picked);
+    if (!chosen) return;                              // Esc: leave, as pi's selectors do
+
+    let mib: number | null = chosen.kind === "set" ? chosen.mib : null;
+    if (chosen.kind === "custom") {
+      const card = view.totalMib ? `the card has ${view.totalMib} MiB` : "the card total is unknown";
+      const raw = await ctx.ui.input(`VRAM to keep free, MiB (empty changes nothing) — ${card}`, "e.g. 6144; 0 keeps nothing");
+      if (raw === undefined) continue;                // Esc: back to the list
+      if (!raw.trim()) continue;
+      const parsed = parseVramArg(raw.trim());
+      if (!parsed || !("mib" in parsed)) {
+        ctx.ui.notify(`/llama-vram: a whole number of MiB (0 keeps nothing) — not "${raw.trim()}"`, "error");
+        continue;
+      }
+      mib = parsed.mib;
+    }
+    try {
+      const out = await setVramReserve(target, mib);
+      ctx.ui.notify(`${target.name}: ${formatVram(out)}`, "info");
+    } catch (err) {
+      ctx.ui.notify(`${target.name}: ${(err as Error).message}`, "error");
+    }
+  }
+}
+
 /** `/llama-vram` — the VRAM a Strata engine keeps free for other GPU programs, live. */
 async function vramCommand(ctx: ExtensionCommandContext, arg: string): Promise<void> {
   const req = parseVramArg(arg);
@@ -878,6 +917,10 @@ async function vramCommand(ctx: ExtensionCommandContext, arg: string): Promise<v
     return;
   }
   if ("show" in req) {
+    if (ctx.hasUI) {
+      await vramMenu(ctx, target);
+      return;
+    }
     const v = await fetchVram(target);
     ctx.ui.notify(v ? `${target.name}: ${formatVram(v)}` : `${target.name}: no VRAM figures — is it started with "vram_elastic": true?`, "info");
     return;
