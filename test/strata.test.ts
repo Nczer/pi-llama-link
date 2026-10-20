@@ -359,14 +359,14 @@ describe("setVramReserve", () => {
 
 describe("vramChoices", () => {
   const total = 24564;
-  it("card-relative toggles, the config's ask, and a custom row", () => {
+  it("card-relative toggles, the engine's own reserve, and a custom row", () => {
     const rows = server.vramChoices({ reserve_mib: 0, expert_slots: 8042 }, total);
     expect(rows.map((r) => r.kind)).toEqual(["set", "set", "set", "set", "set", "custom"]);
     expect(rows[0].label).toBe("keep nothing free — the whole card for inference ●");   // what it does now
     expect(rows.slice(1, 4).map((r) => (r as { mib: number }).mib)).toEqual([6141, 12282, 18423]);
     expect(rows[1].label).toContain("keep 6141 MiB free");
     expect(rows[1].label).not.toContain("●");
-    expect(rows[4]).toEqual({ kind: "set", mib: null, label: `back to what the run config asks (its "vram_reserve", else the engine's own)` });
+    expect(rows[4]).toEqual({ kind: "set", mib: null, label: `back to what the engine started with (its "--vram-reserve-mib")` });
   });
   it("no card total reported → no fractions, and nothing is marked", () => {
     const rows = server.vramChoices(null, null);

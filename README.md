@@ -251,12 +251,12 @@ first.
 
 | Argument | Effect |
 | --- | --- |
-| *(none)* | Menu: keep nothing free, ¼ / ½ / ¾ of the card's MiB (the total comes from the server, never invented), back to the config's ask, or a number typed in. The row matching the engine's current reserve is marked; after a move the menu reopens with fresh figures, Esc leaves |
+| *(none)* | Menu: keep nothing free, ¼ / ½ / ¾ of the card's MiB (the total comes from the server, never invented), back to the reserve the engine started with, or a number typed in. The row matching the engine's current reserve is marked; after a move the menu reopens with fresh figures, Esc leaves |
 | `<mib>` | Keep that many MiB free for other programs |
 | `off` | Keep nothing free — the whole card goes back to inference |
-| `default` | Return to what the config asks: Strata's `"vram_reserve"`, or the reserve the engine started with if the config names none |
+| `default` | Return to the reserve the engine started with: the `--vram-reserve-mib` it was launched with (Strata's own page writes that flag as its `vram_reserve_mib` setting) |
 
-The config side lives in Strata (`"vram_elastic": true` makes it possible, `"vram_reserve": <MiB>` sets the ask at load; `0` means the whole card is inference's and the menu is how room gets handed over).
+The config side lives in Strata (`"vram_elastic": true` makes it possible; `--vram-reserve-mib <MiB>` in the run config's `args` is what the engine keeps free at load, and `0` means the whole card is inference's and the menu is how room gets handed over).
 The price is inference speed: on this box (iq3_s pack, RTX 4090) 6144 MiB reserved decoded at 72-78 tok/s against
 99-131 tok/s unreserved. `/llama-model` shows the same figures under the server, so the hand-back is visible.
 
@@ -315,7 +315,7 @@ The `/llama-model` overlay shows per-server:
 - **Hand-written `modelOverrides` win**: Pi composes `models.json` `modelOverrides` over dynamic providers last, so an override for a tuned key shadows the tuning. `/llama-sampling` reports this instead of fighting it — removing the override key is what re-activates the tuning.
 - **Thinking level survives a live re-apply**: `pi.setModel` re-derives the level from settings (per-model default > global default > current session), so `reapplyModel` restores the session level explicitly afterwards.
 - **`/llama-vram` is Strata-only**: llama.cpp has no such route, and the command says so instead of targeting a slot that cannot share. It needs the engine started with `"vram_elastic": true`; without it the figures are missing, the menu offers no fractions, and the engine refuses the resize.
-- **A runtime reserve dies with the engine process**: `/llama-vram off` (or any number) lasts until the engine stops — a restart goes back to the config's `"vram_reserve"`. `/llama-vram default` is how you get back to that ask without restarting.
+- **A runtime reserve dies with the engine process**: `/llama-vram off` (or any number) lasts until the engine stops — a restart goes back to the engine's `--vram-reserve-mib`. `/llama-vram default` is how you get back to that reserve without restarting.
 - **An unloaded engine defers, it does not refuse**: `POST /v1/vram` answers `{"status": "not loaded", …}` and applies the reserve when the model loads again; the expert-cache figures come back with that load.
 - **`/llama-vram` picks one server**: the Strata server owning the current model, or the only one configured; several Strata servers with the current model on neither → it asks rather than guessing.
 

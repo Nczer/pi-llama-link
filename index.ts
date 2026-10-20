@@ -892,7 +892,7 @@ async function vramMenu(ctx: ExtensionCommandContext, target: ServerConfig): Pro
 async function vramCommand(ctx: ExtensionCommandContext, arg: string): Promise<void> {
   const req = parseVramArg(arg);
   if (!req) {
-    ctx.ui.notify(`/llama-vram: <MiB> keeps that much free, "off" keeps nothing, "default" gives back the config's ask — not "${arg}"`, "error");
+    ctx.ui.notify(`/llama-vram: <MiB> keeps that much free, "off" keeps nothing, "default" gives back the engine's own reserve — not "${arg}"`, "error");
     return;
   }
   const servers = resolveServers();

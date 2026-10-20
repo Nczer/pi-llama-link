@@ -463,12 +463,12 @@ export async function fetchVram(server: ServerConfig): Promise<VramStatus | null
   return (await readVram(server)).figures;
 }
 
-/** A picker row: apply `mib` (null = the config's ask), or ask for a number first. */
+/** A picker row: apply `mib` (null = the reserve the engine started with), or ask for a number first. */
 export type VramChoice =
   | { kind: "set"; mib: number | null; label: string }
   | { kind: "custom"; label: string };
 
-/** The `/llama-vram` menu: card-relative toggles, the config's own ask, a custom number. A card whose total the
+/** The `/llama-vram` menu: card-relative toggles, the engine's own start reserve, a custom number. A card whose total the
  *  server does not report gets no fractions — no invented ladder. `●` marks what the engine does right now. */
 export function vramChoices(figures: VramStatus | null, totalMib: number | null): VramChoice[] {
   // undefined when the engine gave no figures at all: then nothing is marked, because nothing is known
@@ -485,25 +485,25 @@ export function vramChoices(figures: VramStatus | null, totalMib: number | null)
   rows.push({
     kind: "set",
     mib: null,
-    label: `back to what the run config asks (its "vram_reserve", else the engine's own)${now === null ? " ●" : ""}`,
+    label: `back to what the engine started with (its "--vram-reserve-mib")${now === null ? " ●" : ""}`,
   });
   rows.push({ kind: "custom", label: "a number of MiB of my own \u2026" });
   return rows;
 }
 
 /** Move the reserve now (the expert cache shrinks or grows within ~100 ms). `mib` null:
- *  back to what the config's "vram_reserve" asks for, else to the engine's start reserve. */
+ *  back to the reserve the engine was started with (its `--vram-reserve-mib`). */
 export async function setVramReserve(server: ServerConfig, mib: number | null): Promise<VramStatus> {
   return rpc<VramStatus>(server, "/v1/vram", { reserve_mib: mib });
 }
 
 /** `/llama-vram` argument: "" shows, `off`/`0` keeps nothing free (full speed), `default` gives back
- *  the configured ask, a number keeps that many MiB. null: not one of these — the caller says so. */
+ *  the engine's own start reserve, a number keeps that many MiB. null: not one of these — the caller says so. */
 export function parseVramArg(arg: string): { show: true } | { mib: number | null } | null {
   const a = arg.trim().toLowerCase();
   if (!a) return { show: true };
   if (a === "off" || a === "0") return { mib: 0 };
-  if (a === "default" || a === "config") return { mib: null };
+  if (a === "default") return { mib: null };
   const n = Number(a.replace(/[_, ]/g, ""));
   return Number.isInteger(n) && n > 0 ? { mib: n } : null;
 }
