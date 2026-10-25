@@ -26,6 +26,7 @@ import {
   PROVIDER_IDS,
   EXT_LABEL,
   type ServerInfo,
+  type ServerKind,
   type MetricsData,
 } from "./server";
 import { raw, section, showOverlay, type Block, type OverlaySpec } from "./ui-kit";
@@ -264,6 +265,53 @@ export function statusSpec(theme: Theme, r: StatusReport): OverlaySpec {
     body,
     key,
   };
+}
+
+/** One server's row in `/llama-version`: what answers this endpoint, and what it says it is built from. */
+export interface BuildRow {
+  name: string;
+  kind: ServerKind;
+  build: string | null;
+  /** Why there is no build: answers but reports none, or nothing is listening. */
+  why?: "no-build-info" | "unreachable";
+}
+
+/** What the stack behind an endpoint is, in the words the rest of the ext uses. */
+export function kindLabel(kind: ServerKind): string {
+  return kind === "strata" ? "Strata" : "llama.cpp";
+}
+
+/** The build text — what the server said, or why it said nothing. Untempered so the
+ *  no-UI notify line and the overlay say the same thing. */
+export function formatBuild(r: BuildRow): string {
+  if (r.build) return r.build;
+  return r.why === "unreachable" ? "not answering" : "answers, reports no build";
+}
+
+/** Server names carry their endpoint (`Local 1 (127.0.0.1:9931)`); the headline wants the slot, not the URL. */
+function slotLabel(name: string): string {
+  return name.split(" (")[0];
+}
+
+/** `/llama-version`: one row per configured server — no version here comes from a binary on PATH. */
+export function versionSpec(theme: Theme, rows: BuildRow[]): OverlaySpec {
+  return {
+    title: `${EXT_LABEL} builds`,
+    headline: rows
+      .map((r) => `${slotLabel(r.name)} ${theme.fg(r.build ? "accent" : "error", formatBuild(r))}`)
+      .join("  \u00b7  "),
+    body: rows.map((r) =>
+      section(
+        r.name,
+        raw(() => [`  ${theme.fg("dim", kindLabel(r.kind))} \u00b7 ${theme.fg(r.build ? "text" : "error", formatBuild(r))}`]),
+      ),
+    ),
+    caveat: "what each server reports about itself \u2014 not a binary on PATH",
+  };
+}
+
+export async function showVersions(ctx: ExtensionCommandContext, rows: BuildRow[]): Promise<void> {
+  await showOverlay(ctx, versionSpec(ctx.ui.theme, rows));
 }
 
 export async function showStatus(

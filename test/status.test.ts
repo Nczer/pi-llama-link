@@ -12,7 +12,11 @@ import {
   formatParams,
   formatBytes,
   formatMetrics,
+  versionSpec,
+  formatBuild,
+  kindLabel,
   STATUS_STATE,
+  type BuildRow,
 } from "../status";
 import { renderOverlay } from "../ui-kit";
 import type { ServerInfo } from "../server";
@@ -258,5 +262,42 @@ describe("statusSpec (rendered)", () => {
     expect(text).toContain("dim:(loaded)"); // the state word is secondary to the glyph
     expect(text).toContain("accent:\u2190");
     expect(text).toContain("dim:\u25cb"); // the catalog row's unloaded mark is quiet
+  });
+});
+
+// ── /llama-version: one row per server, each server's own report ────────
+
+describe("versionSpec", () => {
+  const rows: BuildRow[] = [
+    { name: "Local 1 (127.0.0.1:9931)", kind: "llama-cpp", build: "b11717-848bbda90" },
+    { name: "Local 2 (127.0.0.1:8080)", kind: "strata", build: "Strata 0.1.49.2" },
+    { name: "Local 3 (127.0.0.1:8090)", kind: "llama-cpp", build: null, why: "unreachable" },
+  ];
+
+  it("the words: the build, or why there is none", () => {
+    expect(formatBuild(rows[0])).toBe("b11717-848bbda90");
+    expect(formatBuild(rows[2])).toBe("not answering");
+    expect(formatBuild({ name: "x", kind: "llama-cpp", build: null, why: "no-build-info" })).toBe("answers, reports no build");
+    expect(kindLabel("strata")).toBe("Strata");
+    expect(kindLabel("llama-cpp")).toBe("llama.cpp");
+  });
+
+  it("one section per server: its stack and its own build", () => {
+    const out = renderOverlay(mark, versionSpec(mark, rows), 100, 0).join("\n");
+    expect(out).toContain("llama-link builds");
+    expect(out).toContain("Local 1 (127.0.0.1:9931)");           // the slot and its endpoint
+    expect(out).toContain("dim:llama.cpp \u00b7 text:b11717-848bbda90");   // the stack, then what it reports
+    expect(out).toContain("dim:Strata \u00b7 text:Strata 0.1.49.2");
+    expect(out).toContain("error:not answering");                // a missing build is not a silent blank
+    expect(out).toContain("what each server reports about itself");
+  });
+
+  it("the headline answers per slot, without the endpoints", () => {
+    const out = renderOverlay(theme, versionSpec(theme, [rows[0], rows[2]]), 100, 0);
+    const headline = out[3];                       // border, title, blank, headline
+    expect(headline).toContain("Local 1 b11717-848bbda90");
+    expect(headline).toContain("Local 3 not answering");
+    expect(headline).not.toMatch(/127\.0\.0\.1/);  // endpoints belong to the sections
+    expect(out.join("\n")).toContain("Local 1 (127.0.0.1:9931)");
   });
 });

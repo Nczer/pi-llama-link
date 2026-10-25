@@ -5,7 +5,7 @@ import type {
   ProviderModelConfig,
 } from "@earendil-works/pi-coding-agent";
 import { thinkingBudgetFor } from "./thinking";
-import { showStatus, STATUS_STATE } from "./status";
+import { showStatus, showVersions, formatBuild, kindLabel, type BuildRow, STATUS_STATE } from "./status";
 import {
   startInflightWatch,
   stopInflightWatch,
@@ -66,10 +66,12 @@ import {
   loadModelAndWait,
   unloadModelOnServer,
   detectServer,
+  fetchBuild,
   parseVramArg,
   fetchVram,
   readVram,
   vramChoices,
+  pickVramTarget,
   setVramReserve,
   formatVram,
   ModelInspector,
@@ -902,25 +904,23 @@ async function vramCommand(ctx: ExtensionCommandContext, arg: string): Promise<v
   }
   const servers = resolveServers();
   const kinds = await Promise.all(servers.map((s) => detectServer(s)));
-  const strata = servers.filter((_s, i) => kinds[i].kind === "strata");
-  if (strata.length === 0) {
-    ctx.ui.notify(
-      servers.length
-        ? `${EXT_LABEL}: only Strata shares VRAM with other programs — llama.cpp servers have no such knob`
-        : `${EXT_LABEL}: no server configured`,
-      "error",
-    );
+  const outcome = pickVramTarget(servers, kinds, (ctx.model as any)?.provider);
+  if (!("target" in outcome)) {
+    const named = (list: ServerConfig[]) => list.map((s) => s.name).join(", ");
+    const noKnob = "only Strata shares VRAM with other programs \u2014 llama.cpp servers have no such knob";
+    const switchFirst = (list: ServerConfig[]) =>
+      `${named(list)} ${list.length === 1 ? "shares" : "share"} VRAM \u2014 switch to a model on ${list.length === 1 ? "it" : "one of them"} first`;
+    if (outcome.why === "no-strata") {
+      ctx.ui.notify(outcome.servers ? `${EXT_LABEL}: ${noKnob}` : `${EXT_LABEL}: no server configured`, "error");
+    } else if (outcome.why === "ambiguous") {
+      ctx.ui.notify(`${EXT_LABEL}: ${named(outcome.strata)} serve Strata and pi runs on neither \u2014 switch to a model on one first`, "error");
+    } else {
+      const alt = outcome.strata.length ? `; ${switchFirst(outcome.strata)}` : ` \u2014 ${noKnob}`;
+      ctx.ui.notify(`${EXT_LABEL}: pi runs on ${outcome.current.name}, which is ${kindLabel(outcome.kind)} \u2014 no VRAM knob there${alt}`, "error");
+    }
     return;
   }
-  const provider = (ctx.model as any)?.provider;
-  const target = strata.find((s) => s.id === provider) ?? (strata.length === 1 ? strata[0] : undefined);
-  if (!target) {
-    ctx.ui.notify(
-      `${EXT_LABEL}: ${strata.map((s) => s.name).join(", ")} serve Strata, and the current model is neither — switch to one first`,
-      "error",
-    );
-    return;
-  }
+  const target = outcome.target;
   if ("show" in req) {
     if (ctx.hasUI) {
       await vramMenu(ctx, target);
@@ -1023,24 +1023,22 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
   // ── Additional Commands ─────────────────────────────────────────────
 
   pi.registerCommand("llama-version", {
-    description: "Print llama-server --version output",
+    description: "Report the build each configured server answers with, one row per server",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
-      let result;
-      try {
-        result = await pi.exec("llama-server", ["--version"]);
-      } catch {
-        ctx.ui.notify("llama-server not found on PATH", "error");
+      const servers = resolveServers();
+      const [kinds, builds] = await Promise.all([
+        Promise.all(servers.map((s) => detectServer(s))),
+        Promise.all(servers.map((s) => fetchBuild(s))),
+      ]);
+      const rows: BuildRow[] = servers.map((s, i) => {
+        const b = builds[i];
+        return { name: s.name, kind: kinds[i].kind, build: b.build, why: b.build === null ? b.why : undefined };
+      });
+      if (!ctx.hasUI) {
+        ctx.ui.notify(rows.map((r) => `${r.name} ${kindLabel(r.kind)} ${formatBuild(r)}`).join("  \u00b7  "), "info");
         return;
       }
-      const output = `${result.stderr ?? ""}\n${result.stdout ?? ""}`;
-      const versionLine = output
-        .split("\n")
-        .map((l) => l.trim())
-        .find((l) => /^version:\s/i.test(l));
-      ctx.ui.notify(
-        versionLine ?? `llama-server exited with code ${result.code}`,
-        versionLine ? "info" : "error",
-      );
+      await showVersions(ctx, rows);
     },
   });
 

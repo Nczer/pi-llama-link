@@ -78,7 +78,7 @@ describe("detectServer", () => {
     });
     try {
       const info = await server.detectServer(cfg("strata-health", url));
-      expect(info).toEqual({ kind: "strata", strataModel: "qwen4exp" });
+      expect(info).toEqual({ kind: "strata", strataModel: "qwen4exp", reachable: true });
     } finally {
       await closeServer(srv);
     }
@@ -90,15 +90,27 @@ describe("detectServer", () => {
     });
     try {
       const info = await server.detectServer(cfg("llama-health", url));
-      expect(info).toEqual({ kind: "llama-cpp" });
+      expect(info).toEqual({ kind: "llama-cpp", reachable: true });
     } finally {
       await closeServer(srv);
     }
   });
 
-  it("unreachable → llama-cpp (safe default)", async () => {
-    const info = await server.detectServer(cfg("dead-server", "http://127.0.0.1:1"));
-    expect(info.kind).toBe("llama-cpp");
+  it("a /health that does not answer → reachable:false, and it is not cached", async () => {
+    let up = false;
+    const { srv, url } = await startFake("health-flap", {
+      "/health": (_r, res) => (up ? json(res, 200, { status: "ok", model: "m1" }) : json(res, 503, { error: { message: "no engine" } })),
+    });
+    try {
+      const c = cfg("health-flap", url);
+      expect(await server.detectServer(c)).toEqual({ kind: "llama-cpp", reachable: false });
+      // Asking again goes back to the network: a cached "nobody is home" would hide
+      // a server started after the first probe.
+      up = true;
+      expect(await server.detectServer(c)).toEqual({ kind: "strata", strataModel: "m1", reachable: true });
+    } finally {
+      await closeServer(srv);
+    }
   });
 
   it("caches the first answer per server", async () => {
@@ -404,5 +416,92 @@ describe("formatVram", () => {
       "keeps 6144 MiB free · applied when the model loads",
     );
     expect(server.formatVram({ reserve_mib: null })).toBe("reserve: the engine's own");
+  });
+});
+
+// ── What each server says it is built from (GET /props, GET /v1/status) ───
+
+describe("fetchBuild", () => {
+  it("llama.cpp /props build_info, asked with autoload=false so no model wakes", async () => {
+    const { srv, url, seen } = await startFake("build-llama", {
+      "/health": (_r, res) => json(res, 200, { status: "ok" }),
+      "/props": (_r, res) => json(res, 200, { role: "router", build_info: "b11717-848bbda90" }),
+    });
+    try {
+      expect(await server.fetchBuild(cfg("build-llama", url))).toEqual({ build: "b11717-848bbda90" });
+      expect(seen.map((r) => r.url)).toContain("/props?autoload=false");
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
+  it("Strata engine unloaded: /props 503s, /v1/status carries the engine version", async () => {
+    const { srv, url } = await startFake("build-strata-down", {
+      "/health": (_r, res) => json(res, 200, { status: "ok", model: "qwen4exp", loaded: false }),
+      "/props": (_r, res) => json(res, 503, { error: { code: 503, message: "engine is not running" } }),
+      "/v1/status": (_r, res) => json(res, 200, { service: "strata", loaded: false, engine: "0.1.49.2" }),
+    });
+    try {
+      expect(await server.fetchBuild(cfg("build-strata-down", url))).toEqual({ build: "0.1.49.2" });
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
+  it("answers, but names no build (a llama.cpp old enough not to report one)", async () => {
+    const { srv, url } = await startFake("build-silent", {
+      "/health": (_r, res) => json(res, 200, { status: "ok" }),
+      "/props": (_r, res) => json(res, 200, { is_sleeping: false }),
+    });
+    try {
+      expect(await server.fetchBuild(cfg("build-silent", url))).toEqual({ build: null, why: "no-build-info" });
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
+  it("nothing listening → unreachable, not an invented build", async () => {
+    expect(await server.fetchBuild(cfg("build-dead", "http://127.0.0.1:1"))).toEqual({ build: null, why: "unreachable" });
+  });
+});
+
+// ── Which server /llama-vram may move (pure: no network) ───────────────
+
+const llama = { id: "local-1", name: "Local 1 (127.0.0.1:9931)", url: "http://127.0.0.1:9931" };
+const strata = { id: "local-2", name: "Local 2 (127.0.0.1:8080)", url: "http://127.0.0.1:8080" };
+const strata2 = { id: "local-3", name: "Local 3 (127.0.0.1:8090)", url: "http://127.0.0.1:8090" };
+const LLAMA = { kind: "llama-cpp" as const, reachable: true };
+const STRATA = { kind: "strata" as const, reachable: true };
+
+describe("pickVramTarget", () => {
+  it("pi runs on the Strata server → that server, and only it", () => {
+    expect(server.pickVramTarget([llama, strata], [LLAMA, STRATA], "local-2")).toEqual({ target: strata });
+  });
+
+  it("pi runs on llama.cpp → refuse: the knob is not there to reach past to the other engine", () => {
+    expect(server.pickVramTarget([llama, strata], [LLAMA, STRATA], "local-1")).toEqual({
+      why: "current-server-unsupported", current: llama, kind: "llama-cpp", strata: [strata],
+    });
+  });
+
+  it("llama.cpp only → the same refusal, with no alternative to name", () => {
+    expect(server.pickVramTarget([llama], [LLAMA], "local-1")).toEqual({
+      why: "current-server-unsupported", current: llama, kind: "llama-cpp", strata: [],
+    });
+  });
+
+  it("pi runs on no configured server (a cloud model): a lone Strata server stands in", () => {
+    expect(server.pickVramTarget([llama, strata], [LLAMA, STRATA], "anthropic")).toEqual({ target: strata });
+    expect(server.pickVramTarget([llama, strata], [LLAMA, STRATA], undefined)).toEqual({ target: strata });
+  });
+
+  it("several Strata servers and pi runs on neither → ask, never guess", () => {
+    expect(server.pickVramTarget([strata, strata2], [STRATA, STRATA], "anthropic")).toEqual({
+      why: "ambiguous", strata: [strata, strata2],
+    });
+  });
+
+  it("nothing configured → no-strata, saying how many servers there are", () => {
+    expect(server.pickVramTarget([], [], "anthropic")).toEqual({ why: "no-strata", servers: 0 });
   });
 });

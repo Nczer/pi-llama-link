@@ -89,6 +89,8 @@ export interface ServerKindInfo {
   kind: ServerKind;
   /** The single model id Strata serves (its configured model), from /health. */
   strataModel?: string;
+  /** Did /health answer at all? false = nothing is listening there. */
+  reachable: boolean;
 }
 
 export interface HealthResponse {
@@ -108,6 +110,11 @@ export interface PropsResponse {
   default_generation_settings?: {
     n_ctx: number;
   };
+  /** What the server says its own build is: llama.cpp `b11717-848bbda90`,
+   *  Strata `Strata 0.1.49.2`. Absent on builds old enough to not report it. */
+  build_info?: string;
+  /** llama.cpp router mode reports `role`; a single-model server does not. */
+  role?: string;
 }
 
 export interface SlotNextToken {
@@ -196,12 +203,15 @@ export async function detectServer(server: ServerConfig): Promise<ServerKindInfo
   const key = `${server.id}\u0000${server.url}`;
   const cached = kindCache.get(key);
   if (cached) return cached;
-  let info: ServerKindInfo = { kind: "llama-cpp" };
+  let info: ServerKindInfo = { kind: "llama-cpp", reachable: false };
   try {
     const health = await rpc<HealthResponse>(server, "/health");
-    if (typeof health?.model === "string") info = { kind: "strata", strataModel: health.model };
+    info = typeof health?.model === "string"
+      ? { kind: "strata", strataModel: health.model, reachable: true }
+      : { kind: "llama-cpp", reachable: true };
   } catch {}
-  kindCache.set(key, info);
+  // Only a real answer is cached: a server that was not there may be up next time.
+  if (info.reachable) kindCache.set(key, info);
   return info;
 }
 
@@ -321,6 +331,33 @@ export async function rpc<T>(server: ServerConfig, endpoint: string, body?: Reco
 }
 
 // ── Additional Endpoints ────────────────────────────────────────────────
+
+/** What one server reports about its own build. `why` says why there is nothing:
+ *  it answers but names no build, or it does not answer at all. */
+export type BuildInfo =
+  | { build: string }
+  | { build: null; why: "no-build-info" | "unreachable" };
+
+/** Ask a server what it is. `/props?autoload=false` so a router is never asked
+ *  to load a model to answer; a Strata engine that is down 503s `/props`, so its
+ *  `/v1/status` `engine` figure is the fallback. */
+export async function fetchBuild(server: ServerConfig): Promise<BuildInfo> {
+  const kind = await detectServer(server);   // /health answers for Strata even while its engine is down
+  if (!kind.reachable) return { build: null, why: "unreachable" };
+  try {
+    const props = await rpc<PropsResponse>(server, "/props?autoload=false");
+    if (typeof props.build_info === "string" && props.build_info) return { build: props.build_info };
+  } catch {
+    // /props 503s while a Strata engine is unloaded — its /v1/status still answers
+  }
+  if (kind.kind === "strata") {
+    try {
+      const st = await rpc<{ engine?: unknown }>(server, "/v1/status");
+      if (typeof st.engine === "string" && st.engine) return { build: st.engine };
+    } catch { /* answers with no engine figure: nothing to say */ }
+  }
+  return { build: null, why: "no-build-info" };
+}
 
 export async function fetchSlots(server: ServerConfig, modelId?: string): Promise<SlotInfo[]> {
   const qs = modelId ? `?model=${encodeURIComponent(modelId)}` : "";
@@ -489,6 +526,38 @@ export function vramChoices(figures: VramStatus | null, totalMib: number | null)
   });
   rows.push({ kind: "custom", label: "a number of MiB of my own \u2026" });
   return rows;
+}
+
+/** Whose reserve `/llama-vram` may move, and when it may not. Raw state only —
+ *  the words go in `index.ts`. */
+export type VramTargetOutcome =
+  | { target: ServerConfig }
+  /** Pi runs on a configured server that has no such knob (`kind` says what it is). */
+  | { why: "current-server-unsupported"; current: ServerConfig; kind: ServerKind; strata: ServerConfig[] }
+  /** No configured server shares VRAM (`servers`: how many are configured). */
+  | { why: "no-strata"; servers: number }
+  /** Several Strata servers, and pi runs on neither. */
+  | { why: "ambiguous"; strata: ServerConfig[] };
+
+/** The knob belongs to the engine pi runs on: `kinds` runs parallel to `servers`
+ *  (both from `resolveServers()` + `detectServer()`). A server without the knob
+ *  refuses rather than reaching past it into another server's engine; only when pi
+ *  runs on no configured local server (a cloud model, or none) does a lone Strata
+ *  server stand in. `providerId` is pi's current model's provider. */
+export function pickVramTarget(
+  servers: ServerConfig[],
+  kinds: ServerKindInfo[],
+  providerId?: string,
+): VramTargetOutcome {
+  const strata = servers.filter((_s, i) => kinds[i].kind === "strata");
+  const current = servers.findIndex((s) => s.id === providerId);
+  if (current >= 0) {
+    if (kinds[current].kind === "strata") return { target: servers[current] };
+    return { why: "current-server-unsupported", current: servers[current], kind: kinds[current].kind, strata };
+  }
+  if (strata.length === 0) return { why: "no-strata", servers: servers.length };
+  if (strata.length === 1) return { target: strata[0] };
+  return { why: "ambiguous", strata };
 }
 
 /** Move the reserve now (the expert cache shrinks or grows within ~100 ms). `mib` null:
