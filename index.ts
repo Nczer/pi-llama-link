@@ -194,14 +194,17 @@ async function switchToLoaded(
   idOrAlias: string,
 ): Promise<void> {
   const res = await rpc<ModelsResponse>(server, "/models").catch(() => undefined);
-  const entry = (res?.data || []).find((m) => matchModel(m, idOrAlias));
-  if (!entry) {
+  const models = res?.data || [];
+  const entry = models.find((m) => matchModel(m, idOrAlias));
+  // A failed fetch leaves models empty, so no entry: one notice covers both.
+  // Reserving the guard here is also what narrows res for detectMode below.
+  if (!entry || !res) {
     ctx.ui.notify(`${idOrAlias} not found on ${server.name} — current model unchanged`, "warning");
     return;
   }
   // Stash the fetch: the switch's registry refresh consumes it (one fetch)
-  stashCatalogs([{ server, ready: true, models: res.data || [], mode: detectMode(res) }]);
-  await switchPiModel(pi, ctx, server, entry, res.data || []);
+  stashCatalogs([{ server, ready: true, models, mode: detectMode(res) }]);
+  await switchPiModel(pi, ctx, server, entry, models);
 }
 
 // ── Unload Command ────────────────────────────────────────────────────
