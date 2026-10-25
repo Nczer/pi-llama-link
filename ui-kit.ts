@@ -533,6 +533,50 @@ export function notify(ctx: ExtensionContext, { text, level = "info", scope }: N
 
 /** Reading time for an event-shaped status; 0 keeps the line until cleared. */
 export const STATUS_TTL_MS = 10_000;
+
+/** One line, whitespace collapsed, ANSI intact — pi's own rule for the shared
+ *  row. The kit applies it on the way in; the bar owner applies it again to
+ *  statuses written straight through `ctx.ui.setStatus`. */
+export function sanitizeStatus(text: string): string {
+  return text.replace(/[\r\n\t]/g, " ").replace(/ +/g, " ").trim();
+}
+
+/** The dot a producer opens its status with. The bar owner (pi-footer) pairs it
+ *  with stripStatusPrefix(): it drops the dot and joins items with its own
+ *  separator. Emit and parse live in one file so the two ends cannot drift. */
+export function statusPrefix(theme: Pick<Theme, "fg">): string {
+  return theme.fg("dim", "\u00b7 ");
+}
+
+/** Index just past the ANSI fg-codes starting at `from` (if any). */
+function skipAnsi(text: string, from: number): number {
+  let j = from;
+  while (text.startsWith("\u001b[", j)) {
+    const m = /^\u001b\[[0-9;]*m/.exec(text.slice(j));
+    if (!m) break;
+    j += m[0].length;
+  }
+  return j;
+}
+
+/** Drop a status's leading dot, theme-agnostically, without stranding the
+ *  content's colour. WHERE the dot wrapper's closing reset sits is what decides
+ *  the content's styling: closed right after the dot puts the content OUTSIDE
+ *  the wrapper (drop the opening codes); unclosed, the wrapper EXTENDS over the
+ *  content (keep them, or it renders default-fg with a dangling reset). Only a
+ *  literal full reset is consumed, never another code. */
+export function stripStatusPrefix(text: string): string {
+  const j0 = skipAnsi(text, 0);
+  if (text[j0] !== "\u00b7") return text;
+  const opening = text.slice(0, j0);
+  let j = j0 + 1;
+  let resetConsumed = false;
+  if (text.startsWith("\u001b[0m", j)) { j += 4; resetConsumed = true; }
+  j = skipAnsi(text, j);
+  if (text[j] === " ") j += 1;
+  if (text.startsWith("\u001b[0m", j)) { j += 4; resetConsumed = true; }
+  return (resetConsumed ? "" : opening) + text.slice(j);
+}
 /** The shared footer row drops its own tail, so a status stays short. */
 export const STATUS_MAX_CELLS = 60;
 
@@ -595,9 +639,8 @@ export function statusRow(key: string, defaults: StatusOpts = {}): StatusRowHand
       const tone = part.tone ?? defaults.tone ?? "dim";
       const budget = part.maxCells ?? defaults.maxCells ?? STATUS_MAX_CELLS;
       const text = truncateToWidth(part.text, budget, ELLIPSIS, false);
-      // The `· ` prefix every status carries is stripped by the footer
-      // extension when it joins the shared row.
-      ui.setStatus(key, `${theme.fg("dim", "\u00b7 ")}${theme.fg(tone, text)}`);
+      // pi-footer drops this dot with stripStatusPrefix() when it joins the row.
+      ui.setStatus(key, `${statusPrefix(theme)}${theme.fg(tone, text)}`);
       return;
     }
     ui.setStatus(key, undefined);
@@ -609,7 +652,7 @@ export function statusRow(key: string, defaults: StatusOpts = {}): StatusRowHand
       const part: StatusPart = parts.get(slot) ?? { text: null, timer: null };
       if (part.timer) clearTimeout(part.timer);
       part.timer = null;
-      part.text = text;
+      part.text = text === null ? null : sanitizeStatus(text);
       part.tone = opts?.tone;
       part.maxCells = opts?.maxCells;
       parts.set(slot, part); // an existing key keeps its precedence position
