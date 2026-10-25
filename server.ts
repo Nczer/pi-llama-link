@@ -95,6 +95,8 @@ export interface ServerKindInfo {
 
 export interface HealthResponse {
   status?: string;
+  /** What the endpoint says it is — Strata names itself; llama-server reports none. */
+  service?: string;
   model?: string;
   max_context?: number;
   loaded?: boolean;
@@ -195,9 +197,12 @@ export function clearCaches(): void {
 
 /**
  * Which backend serves a URL: Strata or llama-server. Cached per server.
- * Signal: Strata's /health carries a `model` field (its single configured
- * model) that llama-server's `{"status":"ok"}` lacks — and /health answers
- * while Strata's engine is down, unlike /props (503 until it is up).
+ * Signal: Strata's /health names itself (`service: "strata"`) and carries its
+ * single configured model; llama-server's `{"status":"ok"}` carries neither. A
+ * `service` self-report decides when it is present, so a server that says it is
+ * not Strata is never outguessed by the indirect `model` field — that field only
+ * carries the call for a Strata build too old to name its service.
+ * /health answers while Strata's engine is down, unlike /props (503 until it is up).
  */
 export async function detectServer(server: ServerConfig): Promise<ServerKindInfo> {
   const key = `${server.id}\u0000${server.url}`;
@@ -206,7 +211,10 @@ export async function detectServer(server: ServerConfig): Promise<ServerKindInfo
   let info: ServerKindInfo = { kind: "llama-cpp", reachable: false };
   try {
     const health = await rpc<HealthResponse>(server, "/health");
-    info = typeof health?.model === "string"
+    const strata = health?.service
+      ? health.service === "strata"
+      : typeof health?.model === "string";
+    info = strata
       ? { kind: "strata", strataModel: health.model, reachable: true }
       : { kind: "llama-cpp", reachable: true };
   } catch {}

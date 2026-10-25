@@ -71,7 +71,7 @@ const cfg = (id: string, url: string) => ({ id, name: "Fake", url });
 // ── detectServer ────────────────────────────────────────────────────────
 
 describe("detectServer", () => {
-  it("Strata /health (model field) → strata + configured model", async () => {
+  it("Strata /health (model field, no service name) → strata + configured model", async () => {
     const { srv, url } = await startFake("strata-health", {
       "/health": (_r, res) =>
         json(res, 200, { status: "ok", max_context: 65536, model: "qwen4exp", images: false, api_key: false, loaded: true }),
@@ -91,6 +91,30 @@ describe("detectServer", () => {
     try {
       const info = await server.detectServer(cfg("llama-health", url));
       expect(info).toEqual({ kind: "llama-cpp", reachable: true });
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
+  it("Strata /health names its own service — no model field needed", async () => {
+    const { srv, url } = await startFake("strata-service", {
+      "/health": (_r, res) => json(res, 200, { status: "ok", service: "strata", loaded: false }),
+    });
+    try {
+      const info = await server.detectServer(cfg("strata-service", url));
+      expect(info).toEqual({ kind: "strata", strataModel: undefined, reachable: true });
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
+  it("a service self-report outranks the model field — a server saying it is not Strata wins", async () => {
+    // A router that reports the model it serves must not be read as Strata.
+    const { srv, url } = await startFake("service-wins", {
+      "/health": (_r, res) => json(res, 200, { status: "ok", service: "llama.cpp", model: "served-one" }),
+    });
+    try {
+      expect(await server.detectServer(cfg("service-wins", url))).toEqual({ kind: "llama-cpp", reachable: true });
     } finally {
       await closeServer(srv);
     }
