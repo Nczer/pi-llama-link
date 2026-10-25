@@ -42,7 +42,7 @@ function maxRowsFor(termRows: number): number {
 
 // ── Pre-emption self-close ──────────────────────────────────────────────────
 // A focused overlay renders on every TUI pass, but keyboard input routes to the
-// FOCUSED component — so when another UI (a consult/halter prompt, a native
+// FOCUSED component — so when another UI (an ask/halter prompt, a native
 // selector, …) takes focus, the overlay would stay visible while being
 // impossible to dismiss. Render-time check: visible but no longer focused ->
 // close ourselves so the prompt underneath is reachable. getFocusedComponent()
