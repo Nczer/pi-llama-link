@@ -67,9 +67,14 @@ export function n(value: number): string {
 }
 
 /**
- * Word-wrap a themed line to `max` visible cells. Safe with ANSI: split points
- * are spaces and SGR sequences contain none, so a break can only land before a
- * visible char. A word wider than the box is hard-broken, never dropped.
+ * Word-wrap a themed line to `max` visible cells. Style-preserving: callers
+ * colour the line first and wrap it after, so a naive fold leaves the line's
+ * opening SGR on row 1 and its reset at the end — every continuation row falls
+ * back to the terminal's default foreground and a `dim` line goes visibly
+ * lighter mid-sentence. `carryStyle` moves the open codes across the break.
+ * Safe with ANSI: split points are spaces and SGR sequences contain none, so a
+ * break can only land before a visible char. A word wider than the box is
+ * hard-broken, never dropped.
  */
 export function wrapToWidth(line: string, max: number): string[] {
   if (max <= 0) return [line];
@@ -103,7 +108,40 @@ export function wrapToWidth(line: string, max: number): string[] {
     }
   }
   flush();
-  return pieces.length ? pieces : [""];
+  return carryStyle(pieces.length ? pieces : [""]);
+}
+
+/**
+ * Give every row the style the line was in when the row before it ended:
+ * re-open the codes still open at the break, close them at the end of the row.
+ * Closing matters on its own — the shell pads a row and draws its border after
+ * it, and an unclosed code would colour the padding and the frame too. State is
+ * tracked, not blanket-applied: text that was never styled stays unstyled. Rows
+ * with no SGR come back untouched.
+ */
+const RESET = "\u001b[0m";
+
+/** The SGR codes still open at the end of `text` (a full reset — `0m`, `m` —
+ *  clears them). Concatenated in order, so they can be replayed verbatim. */
+function openSgr(text: string): string {
+  let open = "";
+  for (const m of text.matchAll(/\u001b\[[0-9;]*m/g)) {
+    if (/^\u001b\[0*m$/.test(m[0])) open = "";
+    else open += m[0];
+  }
+  return open;
+}
+
+function carryStyle(rows: string[]): string[] {
+  if (rows.length < 2) return rows;
+  const out: string[] = [];
+  let open = "";
+  for (const row of rows) {
+    const styled = open + row;
+    open = openSgr(styled);
+    out.push(open ? styled + RESET : styled);
+  }
+  return out;
 }
 
 /** A stat line (`Turns: 75 \u2502 Cost: \u2026`): pre-styled parts joined by a dim
