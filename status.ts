@@ -1,17 +1,20 @@
 /**
- * status.ts — the `/llama-model` status overlay: builds the plain-text
- * status lines for all servers and renders them in a TUI overlay.
+ * status.ts — what `/llama-model` shows: the state each server reports, drawn
+ * through the shared ui-kit (ui-kit/README.md: Overlay anatomy).
  *
- * buildStatusLines accepts a pre-fetched ServerInfo[] (same seam as
- * syncToModelsJson) so the line-building logic is testable without a live
- * server.
+ * Two pure seams, both testable without a live server or a TUI:
+ *   statusReport  reads ServerInfo[] (same seam as syncToModelsJson) and turns
+ *                 it into per-server blocks + the counts the headline needs
+ *   statusSpec    assembles those blocks into the kit's OverlaySpec
+ * The box itself — chrome, wrapping, windowing, scroll keys, pre-emption
+ * self-close — is the kit's, not this file's.
  */
 import type {
   ExtensionCommandContext,
   ProviderModelConfig,
   Theme,
+  ThemeColor,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey, visibleWidth } from "@earendil-works/pi-tui";
 import {
   gatherServers,
   ModelInspector,
@@ -25,53 +28,26 @@ import {
   type ServerInfo,
   type MetricsData,
 } from "./server";
-
-export const STATUS_ICONS: Record<string, string> = {
-  loaded: "🟢",
-  loading: "🟡",
-  sleeping: "🔵",
-  unloaded: "⚪",
-  failed: "🔴",
-  offline: "⬛",
-};
+import { raw, section, showOverlay, type Block, type OverlaySpec } from "./ui-kit";
 
 /**
- * A focused overlay renders on every TUI pass, but keyboard input routes to
- * the FOCUSED component — so when another UI (a consult/halter prompt,
- * a native selector, …) takes focus, this overlay would stay visible while
- * being impossible to dismiss. Render-time check: if we are visible but no
- * longer focused, close ourselves so the prompt underneath is reachable.
- * getFocusedComponent() is a TUI class method (used by pi's interactive mode)
- * that is NOT on the public TUI interface; if a future pi removes it, the
- * check is skipped and plain Esc/q close remains.
+ * Model state: a glyph plus the theme role that carries it. The state word is
+ * always printed next to the glyph, so the colour and the shape are both
+ * redundant channels — neither one alone is load-bearing.
  */
-function makePreemptClose(tui: any, self: unknown, done: () => void): boolean {
-  const getFocused = tui?.getFocusedComponent;
-  if (typeof getFocused !== "function") return false;
-  if (getFocused.call(tui) !== self) {
-    done();
-    return true; // pre-empted — caller should return [] for this frame
-  }
-  return false;
-}
+export const STATUS_STATE: Record<string, { glyph: string; role: ThemeColor }> = {
+  loaded: { glyph: "\u25cf", role: "success" }, // ●
+  loading: { glyph: "\u25d0", role: "accent" }, // ◐
+  sleeping: { glyph: "\u25d1", role: "accent" }, // ◑
+  unloaded: { glyph: "\u25cb", role: "dim" }, // ○
+  failed: { glyph: "\u2717", role: "error" }, // ✗
+  offline: { glyph: "\u25a2", role: "error" }, // ▢
+};
+const UNKNOWN_STATE: { glyph: string; role: ThemeColor } = { glyph: "\u25cb", role: "dim" }; // ○ — a state this extension has never seen
 
-export function buildBorderDynamic(theme: Theme, lines: string[], boxWidth: number): string[] {
-  const innerW = boxWidth - 2;
-  const pad = (s: string) => s + " ".repeat(Math.max(0, innerW - visibleWidth(s)));
-  const row = (content: string) =>
-    theme.fg("border", "│") + pad(` ${content}`) + theme.fg("border", "│");
-  const hr = () =>
-    theme.fg("border", "│") + theme.fg("dim", "─".repeat(innerW)) + theme.fg("border", "│");
-
-  const result: string[] = [];
-  result.push(theme.fg("border", `╭${"─".repeat(innerW)}╮`));
-  for (const line of lines) {
-    if (line === "---") result.push(hr());
-    else if (line === "") result.push(row(""));
-    else result.push(row(line));
-  }
-  result.push(theme.fg("border", `╰${"─".repeat(innerW)}╯`));
-  return result;
+export function stateMark(theme: Theme, state: string | undefined): string {
+  const s = STATUS_STATE[state ?? ""] ?? UNKNOWN_STATE;
+  return theme.fg(s.role, s.glyph);
 }
 
 export function formatParams(n: number | undefined): string {
@@ -112,27 +88,62 @@ export function formatMetrics(m: MetricsData): string[] {
   return parts;
 }
 
-export async function buildStatusLines(
+/** One server's section: its name (already decorated when it is down) and its rows. */
+export interface StatusBlock {
+  title: string;
+  lines: string[];
+}
+
+export interface StatusReport {
+  blocks: StatusBlock[];
+  servers: number;
+  serversDown: number;
+  models: number; // models the catalog offers (auto-exposed cache entries excluded)
+  loaded: number; // resident ones among them (loaded or sleeping)
+  sleeping: boolean; // any sleeping model — see the caveat in statusSpec
+  piModel?: string; // display id, when pi is running on one of these servers
+}
+
+/**
+ * Read every configured server and describe it. `serverInfo` can be
+ * pre-gathered (the same seam syncToModelsJson uses) so the reading of server
+ * state is testable without a live server.
+ */
+export async function statusReport(
+  theme: Theme,
   current: ProviderModelConfig | undefined,
   serverInfo?: ServerInfo[],
   samplingLine?: string,
-): Promise<string[]> {
+): Promise<StatusReport> {
   const info = serverInfo ?? (await gatherServers());
   const currentProvider = (current as any)?.provider;
   const isLlamaModel = current && PROVIDER_IDS.includes(currentProvider);
-  const lines: string[] = [];
+
+  const report: StatusReport = {
+    blocks: [],
+    servers: info.length,
+    serversDown: 0,
+    models: 0,
+    loaded: 0,
+    sleeping: false,
+  };
 
   for (const { server, ready, models, mode } of info) {
-    if (lines.length > 0) lines.push("");
-    lines.push(`${server.name}${ready ? "" : " — ⬛ offline"}`);
-
-    if (!ready) continue;
+    const lines: string[] = [];
+    if (!ready) {
+      report.serversDown++;
+      report.blocks.push({
+        title: `${server.name} ${theme.fg("error", `${STATUS_STATE.offline.glyph} offline`)}`,
+        lines: [],
+      });
+      continue;
+    }
 
     // The card is shared with other GPU programs when Strata keeps part of it free:
     // server-wide figures, so they go under the server, not under a model.
     if ((await detectServer(server)).kind === "strata") {
       const vram = await fetchVram(server);
-      if (vram) lines.push(`  VRAM: ${formatVram(vram)}`);
+      if (vram) lines.push(`  ${theme.fg("dim", "VRAM:")} ${formatVram(vram)}`);
     }
 
     const inspector = new ModelInspector(server, models.length > 0 ? { data: models, mode: mode! } : undefined);
@@ -147,19 +158,23 @@ export async function buildStatusLines(
     loadedModels.sort((a, b) => Number(isCurrent(b)) - Number(isCurrent(a)));
 
     if (loadedModels.length === 0) {
-      lines.push(`  ⚪ No model loaded`);
+      lines.push(`  ${theme.fg("dim", `${UNKNOWN_STATE.glyph} no model loaded`)}`);
     }
 
     for (const serverModel of loadedModels) {
       const { id, name, status } = serverModel;
-      const icon = STATUS_ICONS[status] || "⚪";
       const contextSize = inspector.contextSize(id);
       const caps = inspector.capabilities(id);
       const isActive = isCurrent(serverModel);
       const isSleeping = status === "sleeping";
+      if (isSleeping) report.sleeping = true;
+      report.loaded++;
 
-      lines.push(`  ${icon} ${name} (${status})${isActive ? " ✓ active" : ""}`);
-      lines.push(`     Context: ${contextSize === null ? "unknown" : contextSize.toLocaleString()} tokens · Input: ${caps.join(", ")}`);
+      lines.push(
+        `  ${stateMark(theme, status)} ${theme.fg("text", name)} ${theme.fg("dim", `(${status})`)}` +
+          (isActive ? ` ${theme.fg("accent", "\u2190")} ${theme.fg("accent", "pi")}` : ""),
+      );
+      lines.push(`     ${theme.fg("dim", "Context:")} ${contextSize === null ? "unknown" : contextSize.toLocaleString()} tokens · ${theme.fg("dim", "Input:")} ${caps.join(", ")}`);
       // Sampling in effect for the active model only — values the request will
       // actually carry, not a per-model list (file reads only, so a sleeping
       // model is safe to annotate)
@@ -176,10 +191,10 @@ export async function buildStatusLines(
 
         if (meta) {
           const parts: string[] = [];
-          if (meta.n_params) parts.push(`${formatParams(meta.n_params)} params`);
-          if (meta.n_vocab) parts.push(`${formatParams(meta.n_vocab)} vocab`);
+          if (meta.n_params) parts.push(`${formatParams(meta.n_params)} ${theme.fg("dim", "params")}`);
+          if (meta.n_vocab) parts.push(`${formatParams(meta.n_vocab)} ${theme.fg("dim", "vocab")}`);
           if (meta.size) parts.push(`${formatBytes(meta.size)}`);
-          if (meta.n_ctx_train) parts.push(`Train ctx: ${meta.n_ctx_train.toLocaleString()}`);
+          if (meta.n_ctx_train) parts.push(`${theme.fg("dim", "Train ctx:")} ${meta.n_ctx_train.toLocaleString()}`);
           if (parts.length) {
             lines.push(`     ${parts.join(" · ")}`);
           }
@@ -187,75 +202,75 @@ export async function buildStatusLines(
 
         const slotInfo = inspector.getSlotInfo(mode === "router" ? id : undefined);
         if (slotInfo.totalSlots > 0) {
-          const genInfo: string[] = [`${slotInfo.activeSlots}/${slotInfo.totalSlots} slots`];
-          if (slotInfo.decoded > 0) genInfo.push(`${slotInfo.decoded} tokens`);
-          if (slotInfo.remain > 0) genInfo.push(`${slotInfo.remain} remaining`);
-          lines.push(`     ▶ ${genInfo.join(" · ")}`);
+          const genInfo: string[] = [`${slotInfo.activeSlots}/${slotInfo.totalSlots} ${theme.fg("dim", "slots")}`];
+          if (slotInfo.decoded > 0) genInfo.push(`${slotInfo.decoded} ${theme.fg("dim", "tokens")}`);
+          if (slotInfo.remain > 0) genInfo.push(`${slotInfo.remain} ${theme.fg("dim", "remaining")}`);
+          lines.push(`     ${theme.fg("accent", "\u25b6")} ${genInfo.join(" · ")}`);
         }
 
         const metricLines = formatMetrics(metrics);
         if (metricLines.length) {
-          lines.push(`     📊 ${metricLines.join(" · ")}`);
+          lines.push(`     ${theme.fg("dim", metricLines.join(" · "))}`);
         }
       }
     }
 
     const allModels = await inspector.list();
     const filteredModels = allModels.filter((m) => !isAutoExposedCacheEntry(m));
+    report.models += filteredModels.length;
     if (filteredModels.length > 0) {
-      lines.push(`  Models:`);
+      lines.push(`  ${theme.fg("dim", "Models:")}`);
       for (const m of filteredModels) {
         const status = await inspector.status(m.id);
-        const icon = STATUS_ICONS[status] || "⚪";
-        const name = m.aliases?.[0] || m.id;
-        const active = isCurrent(m) ? " ← active" : "";
-        lines.push(`    ${icon} ${name}${active}`);
+        const active = isCurrent(m);
+        if (active) report.piModel = m.aliases?.[0] || m.id;
+        lines.push(
+          `    ${stateMark(theme, status)} ${theme.fg("text", m.aliases?.[0] || m.id)}` +
+            (active ? ` ${theme.fg("accent", "\u2190")} ${theme.fg("accent", "pi")}` : ""),
+        );
       }
     }
+
+    report.blocks.push({ title: server.name, lines });
   }
 
-  return lines;
+  return report;
+}
+
+/**
+ * The overlay spec. The headline answers "what is pi running on, and what is
+ * resident" before anything else; the caveat names the one thing this view does
+ * not show on purpose; the key line decodes the state glyphs.
+ */
+export function statusSpec(theme: Theme, r: StatusReport): OverlaySpec {
+  const head: string[] = [];
+  if (r.piModel) head.push(theme.fg("accent", `pi: ${r.piModel}`));
+  head.push(r.models ? `${r.loaded} resident \u00b7 ${r.models} listed` : `no models on ${r.servers} server(s)`);
+  if (r.serversDown) head.push(theme.fg("error", `${r.serversDown}/${r.servers} server(s) down`));
+
+  const body: Block[] = r.blocks.map((b) => section(b.title, raw(() => b.lines)));
+
+  const key =
+    Object.entries(STATUS_STATE)
+      .map(([state, s]) => `${theme.fg(s.role, s.glyph)} ${state}`)
+      .join(" \u00b7 ") + ` \u00b7 ${theme.fg("accent", "\u2190")} pi (the model pi is running)`;
+
+  return {
+    title: `${EXT_LABEL} status`,
+    headline: head.join("  \u00b7  "),
+    caveat: r.sleeping
+      ? "sleeping models report no live figures \u2014 probing them would wake them"
+      : undefined,
+    body,
+    key,
+  };
 }
 
 export async function showStatus(
   ctx: ExtensionCommandContext,
   samplingLine?: string,
 ): Promise<void> {
-  const contentLines = await buildStatusLines(ctx.model, undefined, samplingLine);
-
-  await ctx.ui.custom<void>(
-    (tui, theme, _keybindings, done) => {
-      const overlay = {
-        handleInput(data: string) {
-          if (matchesKey(data, "escape") || matchesKey(data, "q")) {
-            done(undefined);
-          }
-        },
-        render(width: number): string[] {
-          if (makePreemptClose(tui, overlay, () => done(undefined))) return [];
-          const overlayLines = [
-            theme.bold(theme.fg("accent", `${EXT_LABEL} status`)),
-            "",
-            ...contentLines,
-            "",
-            "---",
-            "",
-            "Press Escape or q to close",
-          ];
-          return buildBorderDynamic(theme, overlayLines, width);
-        },
-        invalidate() {},
-      };
-      return overlay;
-    },
-    {
-      overlay: true,
-      overlayOptions: {
-        anchor: "center",
-        width: "80%",
-        minWidth: 70,
-        maxHeight: "90%",
-      },
-    },
-  );
+  const theme = ctx.ui.theme;
+  const report = await statusReport(theme, ctx.model, undefined, samplingLine);
+  await showOverlay(ctx, statusSpec(theme, report));
 }

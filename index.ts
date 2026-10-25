@@ -5,7 +5,7 @@ import type {
   ProviderModelConfig,
 } from "@earendil-works/pi-coding-agent";
 import { thinkingBudgetFor } from "./thinking";
-import { showStatus, STATUS_ICONS } from "./status";
+import { showStatus, STATUS_STATE } from "./status";
 import {
   startInflightWatch,
   stopInflightWatch,
@@ -398,9 +398,11 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
   const options = models.map((m) => {
     const name = m.aliases?.[0] || m.id;
     const status = m.status?.value || "unknown";
-    const icon = STATUS_ICONS[status] || "⚪";
+    // A select list is plain text, so the state rides on its glyph plus the word
+    // — never on colour alone. Unloaded is the default and stays bare.
+    const known = STATUS_STATE[status];
     const label = (nameCounts.get(name) || 0) > 1 ? `${name} (${m.id})` : name;
-    return `${icon} ${label}`;
+    return `${known?.glyph ?? "\u25cb"} ${label}${known && status !== "unloaded" ? ` \u00b7 ${status}` : ""}`;
   });
 
   const choice = await ctx.ui.select(`Load model on ${server.name}:`, options);

@@ -273,31 +273,33 @@ The price is inference speed: on this box (iq3_s pack, RTX 4090) 6144 MiB reserv
 - `thinking.ts` — applies the discovered style to Pi model configs (level maps, compat kwargs) and decides `thinking_budget_tokens` injection
 - `sampling.ts` — sampling tuning: key/level vocabulary, value validation, server defaults from `/props`, exposed-level and level-clamp mirroring of pi, the composed view (`composeOverride`, `keyProvenance`), `setSampling` on metadata entries + pruning, status-line formatting
 - `watch.ts` — per-request progress watcher (auto-load): ephemeral `/models/sse` percentage updates + `/models` heartbeat as source of truth, status-bar display; owns the loading-line style (`formatLoadingProgress`) that the `/llama-load` path renders through too; all pi access via injected `WatchGlue`
-- `status.ts` — the `/llama-model` overlay: `buildStatusLines` (accepts a pre-fetched `ServerInfo[]`) + border rendering
+- `status.ts` — the `/llama-model` overlay: `statusReport` gathers the report into blocks, `statusSpec` renders it through the shared shell; `STATUS_STATE` is the one state→mark table, read by the catalog rows, the overlay's key line and the `/llama-load` menu
+- `ui-kit.ts` — vendored copy of `../ui-kit/kit.ts` (box chrome, scroll, sections, `OVERLAY_OPTIONS`); `npm run sync:kit` from `extensions/` rewrites it and `test/ui-kit.test.ts` fails if it drifts
 - `ext-settings.ts` — loads/patches the `llama-link` namespace of `settings-ext.json` (defaults merge, corrupt-file auto-backup; hosts shared `atomicWrite`)
 
 **Key functions**
 
 - `ModelInspector.status(id)` — router: from `/models` data; single: from `/props`. Returns `loaded|loading|sleeping|unloaded|failed`
-- `buildStatusLines(current)` — gathers all data, returns plain string lines
-- `buildBorderDynamic(theme, lines, width)` — wraps lines in box-drawing border using `visibleWidth()` for emoji-safe padding
+- `statusReport(theme, current, serverInfo?, samplingLine?)` — gathers all data into `{blocks, servers, serversDown, models, loaded, sleeping, piModel?}`: one block per server plus the available-models catalog, and the counts the headline needs
+- `statusSpec(theme, report)` — the shell: headline, caveat, blocks, key line
 
 ## Status Display
 
-The `/llama-model` overlay shows per-server:
+`/llama-model` is a ui-kit box (`ui-kit.ts`): title, then a headline that answers the question the command is for — which model pi is running, how many are resident, how many are listed, how many servers answer — then one section per server, then a key line for the state marks. `←` marks pi's own model. A sleeping model gets a caveat rather than a probe: the live figures stay hidden because requesting them would load it. State is never carried by colour alone: every row reads `● qwen3-14b · loaded`.
+
+Sections show:
 - **Model info**: name, status, context size, input modalities
 - **Metadata** (from `/v1/models`): params, vocab size, file size, training context
 - **Active generation** (from `/slots`): active/total slots, tokens decoded, remaining
 - **Metrics** (from `/metrics`, requires `--metrics` flag): KV cache %, gen/prefill tok/s, queue depth
-- **Available models**: all registered models with status icons
+- **Available models**: every registered model with its state mark — the ones the catalog filter hides are listed too, which is why the headline counts resident and listed separately
 - **Shared VRAM** (Strata servers only, from `/v1/status`): MiB kept free for other GPU programs, the expert cache's share of the card, what is free now
 - **Sampling** (active model only): values in effect for the current thinking level — composed from the baked tuning and any hand-written `modelOverrides` — tuned or server-default, file reads only, no API call
 
 ## Gotchas
 
-- **Emoji width**: use `visibleWidth()` from `@earendil-works/pi-tui`, not `.length`. Emojis (🟢⚪⬛📊▶) are 2 terminal columns. Using `.length` causes border overflow/glitch.
-- **Overlay**: `render(width)` must use the `width` param from Pi for the border. Fixed widths cause clipping on narrow terminals.
-- **Overlay options**: use `width: "80%"`, `minWidth: 70`, `maxHeight: "90%"` for responsive sizing.
+- **State glyphs stay BMP**: the kit lays box borders out assuming one column per glyph, so the marks in `STATUS_STATE` are pinned to single-column characters below U+2B00 by a test. An emoji in a report line pushes the right border out.
+- **Scrolling is the kit's**: a report taller than the terminal is windowed (`↑↓`/`PgUp/PgDn`/`Home/End`, a `rows a–b of c` tag on the title) instead of having its tail clipped. `q`/`Escape` close, and `Escape` also yields to whatever pi has focused underneath.
 - **Router mode**: `/props` returns router-level info only. Status and context size come from `/models` `status.args`. Slots/metrics need `?model=X` query param.
 - **Metrics requires `--metrics`**: `/metrics` returns 501 if server started without `--metrics` flag. Gracefully degrades (shows nothing).
 - **Slots may be disabled**: `/slots` can be disabled with `--no-slots`. Gracefully degrades.
@@ -321,5 +323,5 @@ The `/llama-model` overlay shows per-server:
 
 ## Development
 
-- Tests: `npx vitest run` — module-level tests (`thinking-style`, `thinking`, `server`, `metadata`, `models-json`, `sampling`, `provider`, `watch`, `status`, `ext-settings`), incl. local-HTTP integration for discovery, `refreshModels` (publish/restore/stash/re-bake), and the inflight watcher (load phase) plus the index.ts switch glue (`session-switch.test.ts`: session-start offer, cross-server candidates, `/llama-load` server choice); the remaining pi glue is verified in a live session
+- Tests: `npx vitest run` — module-level tests (`thinking-style`, `thinking`, `server`, `metadata`, `models-json`, `sampling`, `provider`, `watch`, `status`, `ext-settings`), the vendored `ui-kit.ts` byte-hash against its source, incl. local-HTTP integration for discovery, `refreshModels` (publish/restore/stash/re-bake), and the inflight watcher (load phase) plus the index.ts switch glue (`session-switch.test.ts`: session-start offer, cross-server candidates, `/llama-load` server choice); the remaining pi glue is verified in a live session
 - Run `pi --extension .../index.ts` and test the hooks and commands in a live session

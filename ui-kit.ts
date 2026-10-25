@@ -1,0 +1,637 @@
+// ── pi extension UI kit ─────────────────────────────────────────────────────
+//
+// The single authoring source for the shared look of the surfaces extensions
+// draw: boxed overlays, notify one-liners, the footer status row. The README
+// beside this file is the spec for what goes where, in which role, with which
+// glyph — read it before adding a surface, and do not restate it in comments.
+//
+// VENDORED COPIES. `npm run sync:kit` copies this file to every extension as
+// <ext>/ui-kit.ts, and a test in every extension fails if its copy stops
+// matching this file byte for byte. Vendoring keeps a git-published extension
+// (pi-halter, pi-llama-link) installable on its own. Edit HERE, never a copy:
+// the sync overwrites it.
+
+import type { ExtensionContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+
+// ── Geometry (README: Geometry & overflow) ──────────────────────────────────
+
+/** One geometry for every overlay. */
+export const OVERLAY_OPTIONS = {
+  anchor: "center",
+  width: "80%",
+  minWidth: 60,
+  maxHeight: "90%",
+} as const;
+
+const ELLIPSIS = "\u2026"; // … — BMP, width 1
+const COLUMN_GAP = 2;
+const FLEX_MIN = 10; // a flexible column narrower than this means the table does not fit
+
+/** Columns available to content inside a box of `width` terminal columns. */
+export function contentWidth(width: number): number {
+  return Math.max(1, width - 2) - 1; // side borders, then the row's leading space
+}
+
+/** Mirror pi's percentage clamp (`parseSizeValue`) for the box's own windowing. */
+function maxRowsFor(termRows: number): number {
+  const pct = Number.parseFloat(OVERLAY_OPTIONS.maxHeight);
+  if (!Number.isFinite(pct) || termRows <= 0) return 0; // rows unknown -> no self-windowing
+  return Math.max(1, Math.floor((termRows * pct) / 100));
+}
+
+// ── Pre-emption self-close ──────────────────────────────────────────────────
+// A focused overlay renders on every TUI pass, but keyboard input routes to the
+// FOCUSED component — so when another UI (a consult/halter prompt, a native
+// selector, …) takes focus, the overlay would stay visible while being
+// impossible to dismiss. Render-time check: visible but no longer focused ->
+// close ourselves so the prompt underneath is reachable. getFocusedComponent()
+// is a TUI class method that is NOT on the public interface; if a future pi
+// removes it the check is skipped and plain Esc/q close remains.
+export function makePreemptClose(tui: any, self: unknown, done: () => void): boolean {
+  const getFocused = tui?.getFocusedComponent;
+  if (typeof getFocused !== "function") return false;
+  if (getFocused.call(tui) !== self) {
+    done();
+    return true; // pre-empted — the caller renders nothing this frame
+  }
+  return false;
+}
+
+// ── Text primitives ─────────────────────────────────────────────────────────
+
+/** Thousands separator — stores run to five digits and columns read better
+ *  grouped. Locale-free on purpose (no locale-dependent separators). */
+export function n(value: number): string {
+  return value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/**
+ * Word-wrap a themed line to `max` visible cells. Safe with ANSI: split points
+ * are spaces and SGR sequences contain none, so a break can only land before a
+ * visible char. A word wider than the box is hard-broken, never dropped.
+ */
+export function wrapToWidth(line: string, max: number): string[] {
+  if (max <= 0) return [line];
+  const pieces: string[] = [];
+  let current = "";
+  const flush = () => {
+    if (current !== "") {
+      pieces.push(current);
+      current = "";
+    }
+  };
+  for (const word of line.split(" ")) {
+    let candidate = word;
+    while (visibleWidth(candidate) > max) {
+      let head = "";
+      for (const ch of candidate) {
+        if (visibleWidth(head + ch) > max) break;
+        head += ch;
+      }
+      flush();
+      pieces.push(head);
+      candidate = candidate.slice(head.length);
+    }
+    if (current === "") {
+      current = candidate;
+    } else if (visibleWidth(`${current} ${candidate}`) <= max) {
+      current += ` ${candidate}`;
+    } else {
+      flush();
+      current = candidate;
+    }
+  }
+  flush();
+  return pieces.length ? pieces : [""];
+}
+
+/** A stat line (`Turns: 75 \u2502 Cost: \u2026`): pre-styled parts joined by a dim
+ *  separator, wrapping AT the separator — never mid-part, so no fact is cut. */
+export function statLine(theme: Theme, parts: string[], width: number, separator = "  \u2502  "): string[] {
+  const sep = theme.fg("dim", separator);
+  const out: string[] = [];
+  let line = "";
+  for (const part of parts) {
+    const candidate = line === "" ? part : `${line}${sep}${part}`;
+    if (line !== "" && visibleWidth(candidate) > width) {
+      out.push(line);
+      line = part;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line !== "") out.push(line);
+  return out;
+}
+
+// ── State colour (README: Colour register) ──────────────────────────────────
+
+export interface PressureThresholds {
+  calmPct?: number; // below -> success
+  warnPct?: number; // at/above -> warning
+  overPct?: number; // at/above -> error
+}
+
+/** Usage percentage -> the theme role that states it. Never decorative. */
+export function pressureRole(pct: number, { calmPct = 60, warnPct = 90, overPct = 100 }: PressureThresholds = {}): ThemeColor {
+  if (pct >= overPct) return "error";
+  if (pct >= warnPct) return "warning";
+  if (pct >= calmPct) return "accent";
+  return "success";
+}
+
+/** A fill bar as styled ANSI: structure (`[ ]`, the unfilled track) dim, the
+ *  filled part the state colour. `width` is the whole cell, brackets included —
+ *  give it the table's live flex width. */
+export function bar(theme: Theme, pct: number, width: number, thresholds: PressureThresholds = {}): string {
+  const track = width - 2; // the brackets
+  if (track < 1) return ""; // no room for a bar: render nothing rather than a lie
+  // A store with content must not read empty: on a short track any non-zero
+  // usage gets at least one filled cell.
+  const filled = Math.max(pct > 0 ? 1 : 0, Math.min(track, Math.round((pct / 100) * track)));
+  return (
+    theme.fg("dim", "[") +
+    theme.fg(pressureRole(pct, thresholds), "\u2588".repeat(filled)) +
+    theme.fg("dim", "\u2591".repeat(track - filled) + "]")
+  );
+}
+
+// ── Tables (README: Width policy) ───────────────────────────────────────────
+
+export interface Column {
+  header?: string;
+  align?: "left" | "right";
+  /** Absorbs the leftover width and truncates instead of overflowing. */
+  flex?: boolean;
+  /** Dropped first when the fixed columns leave too little for the flex
+   *  column: lower priority goes first, ties go right-to-left. */
+  drop?: number;
+  /** Floor for the flex column's width. */
+  min?: number;
+}
+
+export interface CellSpec {
+  text: string;
+  /** Theme role applied to the text; omit for primary data (terminal default). */
+  role?: ThemeColor;
+  bold?: boolean;
+  /** The text already carries its styles (`bar()`); no role is applied. */
+  styled?: boolean;
+}
+
+/** A cell: plain text (primary data), a spec, or a function of the live width
+ *  of the column it lands in — that is how a bar gets its length. */
+export type Cell = string | CellSpec | ((flexWidth: number) => Cell);
+
+export interface TableSpec {
+  columns: Column[];
+  rows: Cell[][];
+  /** Note when expendable columns had to be dropped; `null` to suppress. */
+  note?: (droppedHeaders: string[]) => string | null;
+}
+
+export interface TableLayout {
+  keep: number[];
+  widths: Map<number, number>;
+  dropped: string[];
+}
+
+function cellTextOf(cell: Cell): string {
+  if (typeof cell === "function") return "";
+  return typeof cell === "string" ? cell : cell.text;
+}
+
+function paintCell(theme: Theme, cell: Cell, flexWidth: number): string {
+  if (typeof cell === "function") return paintCell(theme, cell(flexWidth), flexWidth);
+  if (typeof cell === "string") return cell;
+  let out = cell.text;
+  if (!cell.styled && cell.role) out = theme.fg(cell.role, out);
+  if (cell.bold) out = theme.bold(out);
+  return out;
+}
+
+/** Resolve column widths from the data + the live width, dropping expendable
+ *  columns from the right until the flexible column has room. Pure. */
+export function layoutTable(spec: TableSpec, width: number): TableLayout {
+  const cols = spec.columns;
+  let keep = cols.map((_c, i) => i);
+  const dropped: string[] = [];
+
+  const natural = (i: number): number => {
+    let w = visibleWidth(cols[i].header ?? "");
+    for (const row of spec.rows) w = Math.max(w, visibleWidth(cellTextOf(row[i] ?? "")));
+    return w;
+  };
+
+  for (;;) {
+    const widths = new Map<number, number>();
+    const flexes: number[] = [];
+    let fixedTotal = 0;
+    for (const i of keep) {
+      if (cols[i].flex) {
+        flexes.push(i);
+        continue;
+      }
+      const w = natural(i);
+      widths.set(i, w);
+      fixedTotal += w;
+    }
+    const slack = width - fixedTotal - COLUMN_GAP * Math.max(0, keep.length - 1);
+    const each = flexes.length ? Math.floor(slack / flexes.length) : 0;
+    const fits = !flexes.length || each >= (cols[flexes[0]!]!.min ?? FLEX_MIN);
+    if (fits) {
+      for (const i of flexes) widths.set(i, Math.max(1, each));
+      return { keep, widths, dropped };
+    }
+
+    const victimIdx = keep.reduce(
+      (best, i, k) => {
+        if (cols[i].drop === undefined) return best;
+        if (best < 0) return k;
+        const bestDrop = cols[keep[best]!]!.drop!;
+        const drop = cols[i].drop!;
+        if (drop !== bestDrop) return drop < bestDrop ? k : best;
+        return k > best ? k : best; // tie: rightmost first
+      },
+      -1,
+    );
+    if (victimIdx < 0) {
+      // Nothing expendable left: accept it and hard-truncate the emitted line.
+      for (const i of flexes) widths.set(i, Math.max(1, each));
+      return { keep, widths, dropped };
+    }
+    const victim = keep[victimIdx]!;
+    keep.splice(victimIdx, 1);
+    dropped.push(cols[victim]!.header ?? `column ${victim + 1}`); // reported in the order they went
+  }
+}
+
+/** Render a table to lines: a dim column header, then the rows, then the
+ *  dropped-columns note. Exported for callers that want the table outside the
+ *  overlay shell (a raw block). */
+export function renderTable(theme: Theme, spec: TableSpec, width: number): string[] {
+  const { keep, widths, dropped } = layoutTable(spec, width);
+
+  const place = (parts: (string | undefined)[], aligns: ("left" | "right")[]): string => {
+    let out = "";
+    parts.forEach((part, k) => {
+      const w = widths.get(keep[k]!) ?? 0;
+      const text = part ?? "";
+      const pad = " ".repeat(Math.max(0, w - visibleWidth(text)));
+      if (k) out += " ".repeat(COLUMN_GAP);
+      out += aligns[k] === "right" ? pad + text : text + pad;
+    });
+    return truncateToWidth(out, width, ELLIPSIS, false);
+  };
+
+  const aligns = keep.map((i) => spec.columns[i]!.align ?? "left");
+  const lines: string[] = [];
+  if (spec.columns.some((c) => c.header)) {
+    lines.push(
+      place(
+        keep.map((i) => {
+          const w = widths.get(i) ?? 0;
+          const h = spec.columns[i]!.header ?? "";
+          return h ? theme.fg("dim", truncateToWidth(h, w, ELLIPSIS, false)) : "";
+        }),
+        aligns,
+      ),
+    );
+  }
+  for (const row of spec.rows) {
+    lines.push(
+      place(
+        keep.map((i) => {
+          const isFlex = !!spec.columns[i]!.flex;
+          const w = widths.get(i) ?? 0;
+          const painted = paintCell(theme, row[i] ?? "", isFlex ? w : 0);
+          return isFlex ? truncateToWidth(painted, w, ELLIPSIS, true) : painted;
+        }),
+        aligns,
+      ),
+    );
+  }
+  if (dropped.length) {
+    const note = (spec.note ?? ((d: string[]) => `not shown at this width: ${d.join(", ")}`))(dropped);
+    if (note) lines.push(theme.fg("dim", note));
+  }
+  return lines;
+}
+
+// ── Overlay blocks ──────────────────────────────────────────────────────────
+
+export type Block =
+  | { kind: "lines"; lines: string[] }
+  | { kind: "table"; spec: TableSpec }
+  | { kind: "section"; header: string; body: Block[] }
+  | { kind: "raw"; render: (contentWidth: number) => string[] };
+
+/** Pre-styled prose — the kit wraps it, never cuts it. */
+export const lines = (...items: string[]): Block => ({ kind: "lines", lines: items });
+export const table = (spec: TableSpec): Block => ({ kind: "table", spec });
+/** accent-bold header, then its own blocks (no hairline between them). */
+export const section = (header: string, ...body: Block[]): Block => ({ kind: "section", header, body });
+/** Escape hatch for bespoke content (a grid); the kit hands it the live width. */
+export const raw = (render: (contentWidth: number) => string[]): Block => ({ kind: "raw", render });
+
+export interface OverlaySpec {
+  /** Command name, no glyph. Kit styles it accent + bold. */
+  title: string;
+  /** The one number the command exists for. Kit styles it muted. */
+  headline: string;
+  /** How to read the numbers. Kit styles it dim. */
+  caveat?: string;
+  /** Top-level blocks are separated by hairlines. */
+  body: Block[];
+  /** What the columns mean. Kit styles it dim. */
+  key?: string;
+}
+
+// ── showOverlay ─────────────────────────────────────────────────────────────
+
+interface ScrollState {
+  offset: number;
+  page: number;
+  total: number;
+}
+
+function renderBlocks(theme: Theme, blocks: Block[], width: number): string[] {
+  const out: string[] = [];
+  const push = (block: Block): void => {
+    switch (block.kind) {
+      case "lines":
+        out.push(...block.lines);
+        return;
+      case "table":
+        out.push(...renderTable(theme, block.spec, width));
+        return;
+      case "section":
+        out.push(theme.bold(theme.fg("accent", block.header)));
+        for (const inner of block.body) push(inner);
+        return;
+      case "raw":
+        out.push(...block.render(width));
+        return;
+    }
+  };
+  blocks.forEach((block, k) => {
+    if (k) out.push(HAIRLINE);
+    push(block);
+  });
+  return out;
+}
+
+const HAIRLINE = "---"; // resolved to a dim rule by the frame, like a marker
+
+/** Compose the box: pinned chrome, windowed body. `state` carries the scroll. */
+function frame(theme: Theme, spec: OverlaySpec, width: number, termRows: number, state: ScrollState): string[] {
+  const innerW = Math.max(1, width - 2);
+  const cw = innerW - 1;
+  const pad = (s: string) => s + " ".repeat(Math.max(0, innerW - visibleWidth(s)));
+  const vbar = theme.fg("border", "\u2502"); // │
+  const row = (content: string) => vbar + pad(` ${content}`) + vbar;
+  const rule = () => vbar + theme.fg("dim", "\u2500".repeat(innerW)) + vbar;
+
+  const bodyRows = renderBlocks(theme, spec.body, cw);
+  const maxRows = maxRowsFor(termRows);
+
+  // Chrome with the optional lines on, then trimmed. The box must never outgrow
+  // the cap: pi clips an over-long overlay from the top, which takes the title
+  // with it — the exact failure this shell exists to prevent. Losing the caveat
+  // and then the key line is the honest cost of a short terminal.
+  const chrome = (withCaveat: boolean, withKey: boolean) => {
+    const headLines: string[] = [
+      theme.fg("border", `\u256D${"\u2500".repeat(innerW)}\u256E`), // ╭─╮
+      row(theme.bold(theme.fg("accent", spec.title))),
+      row(""),
+    ];
+    for (const piece of wrapToWidth(theme.fg("muted", spec.headline), cw)) headLines.push(row(piece));
+    if (withCaveat && spec.caveat) {
+      for (const piece of wrapToWidth(theme.fg("dim", spec.caveat), cw)) headLines.push(row(piece));
+    }
+    headLines.push(rule());
+    const footLines: string[] = [];
+    if (withKey && spec.key) {
+      if (bodyRows.length) footLines.push(row(""));
+      for (const piece of wrapToWidth(theme.fg("dim", spec.key), cw)) footLines.push(row(piece));
+    }
+    footLines.push(rule());
+    return { head: headLines, foot: footLines };
+  };
+
+  let page = bodyRows.length; // no cap given: the body is shown whole
+  let pick = chrome(true, true);
+  if (maxRows > 0) {
+    for (const [withCaveat, withKey] of [[true, true], [false, true], [false, false]] as const) {
+      pick = chrome(withCaveat, withKey);
+      page = maxRows - (pick.head.length + pick.foot.length + 2); // + close line + bottom border
+      if (page >= 1) break;
+    }
+  }
+  const { head, foot } = pick;
+
+  const maxOffset = Math.max(0, bodyRows.length - page);
+  state.page = page;
+  state.total = bodyRows.length;
+  state.offset = Math.min(Math.max(0, state.offset), maxOffset);
+
+  const close = page < 1
+    ? "Esc or q to close \u00b7 the terminal is too short for this content"
+    : maxOffset
+      ? `Esc or q to close \u00b7 rows ${state.offset + 1}\u2013${state.offset + page} of ${bodyRows.length} \u00b7 \u2191\u2193 PgUp/PgDn`
+      : "Esc or q to close";
+  foot.push(row(theme.fg("dim", close)));
+  foot.push(theme.fg("border", `\u2570${"\u2500".repeat(innerW)}\u256F`)); // ╰─╯
+
+  const out = [...head];
+  for (let i = state.offset; i < Math.min(bodyRows.length, state.offset + page); i++) {
+    const line = bodyRows[i]!;
+    if (line === HAIRLINE) {
+      out.push(rule());
+      continue;
+    }
+    if (line === "") {
+      out.push(row(""));
+      continue;
+    }
+    for (const piece of wrapToWidth(line, cw)) out.push(row(piece));
+  }
+  out.push(...foot);
+  return out;
+}
+
+/**
+ * The box the overlay draws, as lines. Exported for extension suites: box
+ * integrity (every line the same visible width, chrome pinned) is the thing a
+ * hand-rolled box used to get wrong, and it should be assertable without a TUI.
+ * `termRows` 0 means "the terminal is as tall as needed" — no windowing.
+ */
+export function renderOverlay(theme: Theme, spec: OverlaySpec, width: number, termRows = 0): string[] {
+  return frame(theme, spec, width, termRows, { offset: 0, page: 0, total: 0 });
+}
+
+/**
+ * Draw `spec` in the standard box. The kit owns the shell (anatomy 1/2/6 and
+ * the section hairlines); the caller supplies content in the register. The box
+ * windows its own body — pi clips an over-long overlay from the top, which
+ * would take the title with it — so scrolling lives here.
+ */
+export async function showOverlay(ctx: ExtensionContext, spec: OverlaySpec): Promise<void> {
+  const state: ScrollState = { offset: 0, page: 0, total: 0 };
+  await ctx.ui.custom<void>(
+    (tui, theme, _keybindings, done) => {
+      const overlay = {
+        handleInput(data: string) {
+          if (matchesKey(data, "escape") || matchesKey(data, "q")) {
+            done(undefined);
+            return;
+          }
+          let next: number | null = null;
+          if (matchesKey(data, "up")) next = state.offset - 1;
+          else if (matchesKey(data, "down")) next = state.offset + 1;
+          else if (matchesKey(data, "pageUp")) next = state.offset - state.page;
+          else if (matchesKey(data, "pageDown")) next = state.offset + state.page;
+          else if (matchesKey(data, "home")) next = 0;
+          else if (matchesKey(data, "end")) next = state.total;
+          if (next === null) return;
+          state.offset = next;
+          tui.requestRender();
+        },
+        render(width: number): string[] {
+          if (makePreemptClose(tui, overlay, () => done(undefined))) return [];
+          return frame(theme, spec, width, (tui as any)?.terminal?.rows ?? 0, state);
+        },
+        invalidate() {},
+      };
+      return overlay;
+    },
+    { overlay: true, overlayOptions: OVERLAY_OPTIONS },
+  );
+}
+
+// ── Notify (README: Notify) ─────────────────────────────────────────────────
+
+export type NotifyLevel = "info" | "warning" | "error";
+
+export interface NotifyOpts {
+  text: string;
+  level?: NotifyLevel;
+  /** Who is speaking: required when the line was not asked for, omitted for a
+   *  confirmation of the command the user just typed. */
+  scope?: string;
+}
+
+/** One-line notification. pi colours by level and keeps no attribution, so the
+ *  scope prefix is the only way an unasked-for line names its author. The kit
+ *  never hand-colours the text. */
+export function notify(ctx: ExtensionContext, { text, level = "info", scope }: NotifyOpts): void {
+  ctx.ui.notify(scope ? `${scope}: ${text}` : text, level);
+}
+
+// ── Footer status row (README: Footer status row) ──────────────────────────
+
+/** Reading time for an event-shaped status; 0 keeps the line until cleared. */
+export const STATUS_TTL_MS = 10_000;
+/** The shared footer row drops its own tail, so a status stays short. */
+export const STATUS_MAX_CELLS = 60;
+
+export interface StatusOpts {
+  ttlMs?: number;
+  tone?: ThemeColor;
+  maxCells?: number;
+  /** Name the parts this extension shows, in precedence order: the first slot
+   *  declared owns the row while it is up. Slots set without being declared land
+   *  last — a status line must never crash the host over a typo. */
+  slots?: string[];
+}
+
+export interface StatusRowHandle {
+  /** `slot` names one part of this extension's status; the slot declared first
+   *  has precedence when several are up. `null` takes the part down. */
+  set(ctx: ExtensionContext | undefined, slot: string, text: string | null, opts?: StatusOpts): void;
+  /** Session boundary: cancel the clocks and drop the texts WITHOUT painting —
+   *  pi clears extension statuses itself when it replaces a session. */
+  clear(): void;
+}
+
+/** A ctx can be dead: pi invalidates it on newSession/fork/switchSession/
+ *  reload and every accessor throws, which inside a bare timer callback becomes
+ *  an uncaughtException. pi exposes no liveness flag, and `render` is the only
+ *  touch point, so the probe lives there and the setters stay free of it. */
+function liveUI(ctx: ExtensionContext | undefined) {
+  try {
+    return ctx?.hasUI ? ctx.ui : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type Timer = ReturnType<typeof setTimeout>;
+
+interface StatusPart {
+  text: string | null;
+  timer: Timer | null;
+  tone?: ThemeColor;
+  maxCells?: number;
+}
+
+/**
+ * Own one footer status key: parts with per-part clocks, precedence by declared
+ * slot order, width budget, tone rule, TTL, liveness probe. The extension keeps
+ * its own state machine and never calls setStatus itself.
+ */
+export function statusRow(key: string, defaults: StatusOpts = {}): StatusRowHandle {
+  const parts = new Map<string, StatusPart>();
+  for (const slot of defaults.slots ?? []) parts.set(slot, { text: null, timer: null });
+  let lastCtx: ExtensionContext | undefined;
+
+  const paint = (ctx: ExtensionContext | undefined): void => {
+    const ui = liveUI(ctx);
+    if (!ui) return;
+    const theme = ui.theme;
+    for (const part of parts.values()) {
+      if (part.text === null) continue;
+      const tone = part.tone ?? defaults.tone ?? "dim";
+      const budget = part.maxCells ?? defaults.maxCells ?? STATUS_MAX_CELLS;
+      const text = truncateToWidth(part.text, budget, ELLIPSIS, false);
+      // The `· ` prefix every status carries is stripped by the footer
+      // extension when it joins the shared row.
+      ui.setStatus(key, `${theme.fg("dim", "\u00b7 ")}${theme.fg(tone, text)}`);
+      return;
+    }
+    ui.setStatus(key, undefined);
+  };
+
+  return {
+    set(ctx, slot, text, opts) {
+      if (ctx) lastCtx = ctx;
+      const part: StatusPart = parts.get(slot) ?? { text: null, timer: null };
+      if (part.timer) clearTimeout(part.timer);
+      part.timer = null;
+      part.text = text;
+      part.tone = opts?.tone;
+      part.maxCells = opts?.maxCells;
+      parts.set(slot, part); // an existing key keeps its precedence position
+      if (text !== null) {
+        const ttl = opts?.ttlMs ?? defaults.ttlMs ?? STATUS_TTL_MS;
+        if (ttl > 0) {
+          part.timer = setTimeout(() => {
+            part.timer = null;
+            part.text = null;
+            paint(ctx ?? lastCtx);
+          }, ttl);
+          part.timer.unref?.(); // a status line must not keep a quitting process alive
+        }
+      }
+      paint(ctx ?? lastCtx);
+    },
+    clear() {
+      for (const part of parts.values()) {
+        if (part.timer) clearTimeout(part.timer);
+        part.timer = null;
+        part.text = null;
+      }
+    },
+  };
+}

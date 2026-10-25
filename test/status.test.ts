@@ -1,19 +1,31 @@
 /**
- * status.ts: formatters and buildStatusLines (with an injected
- * ServerInfo[] — no live server needed).
+ * status.ts: the formatters, statusReport (with an injected ServerInfo[] — no
+ * live server needed) and statusSpec (rendered through the kit's renderOverlay,
+ * so the box is checked without a TUI).
  */
 import { describe, it, expect } from "vitest";
 import http from "node:http";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import {
-  buildStatusLines,
-  buildBorderDynamic,
+  statusReport,
+  statusSpec,
   formatParams,
   formatBytes,
   formatMetrics,
+  STATUS_STATE,
 } from "../status";
+import { renderOverlay } from "../ui-kit";
 import type { ServerInfo } from "../server";
 
+// Identity theme: colors are plain strings, so the rows read as text and
+// visibleWidth measures real width. MARK names the role each span was painted
+// in, which is what the state colour is for.
 const theme: any = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+const mark: any = { fg: (c: string, s: string) => `${c}:${s}`, bold: (s: string) => `b:${s}` };
+
+/** The report as the flat list of lines it used to be, so row assertions stay readable. */
+const rows = (r: Awaited<ReturnType<typeof statusReport>>) =>
+  r.blocks.flatMap((b) => [b.title, ...b.lines]);
 
 describe("formatParams", () => {
   it("B/M/K/abs units and missing value", () => {
@@ -61,20 +73,17 @@ describe("formatMetrics", () => {
   });
 });
 
-describe("buildBorderDynamic", () => {
-  it("wraps lines, --- becomes a divider, width-pads", () => {
-    const out = buildBorderDynamic(theme, ["hello", "---", "", "x"], 12);
-    const hr10 = "─".repeat(10);
-    expect(out[0]).toBe(`╭${hr10}╮`);
-    expect(out[1]).toContain("hello");
-    expect(out[2]).toBe("│" + hr10 + "│"); // divider
-    expect(out[5]).toBe(`╰${hr10}╯`);
-    // every row is exactly boxWidth columns (visible width)
-    for (const line of out) expect(line.length).toBe(12);
+describe("state glyphs", () => {
+  it("are single BMP characters — a box border must not be pushed apart by a wide glyph", () => {
+    for (const s of Object.values(STATUS_STATE)) {
+      expect([...s.glyph]).toHaveLength(1);
+      expect(s.glyph.codePointAt(0)).toBeLessThan(0x2b00); // geometric/shapes blocks, not emoji
+      expect(["success", "accent", "dim", "warning", "error", "muted", "text"]).toContain(s.role);
+    }
   });
 });
 
-describe("buildStatusLines", () => {
+describe("statusReport", () => {
   const routerServer: ServerInfo = {
     server: { id: "local-1", name: "Local 1 (127.0.0.1:8080)", url: "http://127.0.0.1:1" },
     ready: true,
@@ -98,34 +107,36 @@ describe("buildStatusLines", () => {
     models: [],
   };
 
-  it("lists loaded models (alias name, ctx, active marker) and the model catalog", async () => {
-    const lines = await buildStatusLines({ id: "short", provider: "local-1" } as any, [
+  it("lists loaded models (alias name, ctx, pi marker) and the model catalog", async () => {
+    const r = await statusReport(theme, { id: "short", provider: "local-1" } as any, [
       routerServer,
       offlineServer,
     ]);
+    const lines = rows(r);
     expect(lines[0]).toBe("Local 1 (127.0.0.1:8080)");
-    expect(lines[1]).toBe("  🟢 short (loaded) ✓ active");
-    expect(lines[2]).toBe("     Context: 1,024 tokens · Input: text, image");
+    expect(lines[1]).toBe("  \u25cf short (loaded) \u2190 pi");
+    expect(lines[2]).toBe("     Context: 1,024 tokens \u00b7 Input: text, image");
     // auto-exposed cache entry is filtered from the catalog
     expect(lines.filter((l) => l.includes("org/cache-entry"))).toHaveLength(0);
-    expect(lines.some((l) => l === "    🟢 short ← active")).toBe(true);
-    // offline server rendered last
-    expect(lines[lines.length - 2]).toBe("");
-    expect(lines[lines.length - 1]).toBe("Local 2 (r:1) — ⬛ offline");
+    expect(lines.some((l) => l === "    \u25cf short \u2190 pi")).toBe(true);
+    // offline server keeps its own section, marked where it sits
+    expect(lines[lines.length - 1]).toBe("Local 2 (r:1) \u25a2 offline");
+    expect(r).toMatchObject({ servers: 2, serversDown: 1, models: 1, loaded: 1, sleeping: false, piModel: "short" });
   });
 
   it("sampling line goes under the active model only", async () => {
-    const lines = await buildStatusLines({ id: "short", provider: "local-1" } as any, [routerServer], "Sampling [off]: temp 0.80 · top_k 40");
-    expect(lines[3]).toBe("     Sampling [off]: temp 0.80 · top_k 40");
+    const r = await statusReport(theme, { id: "short", provider: "local-1" } as any, [routerServer], "Sampling [off]: temp 0.80 \u00b7 top_k 40");
+    const lines = rows(r);
+    expect(lines[3]).toBe("     Sampling [off]: temp 0.80 \u00b7 top_k 40");
     expect(lines.filter((l) => l.includes("Sampling [")).length).toBe(1);
   });
 
-  it("non-llama current model → no active markers, no sampling line", async () => {
-    const lines = await buildStatusLines({ id: "gpt", provider: "other" } as any, [routerServer], "Sampling [off]: temp 0.80");
+  it("non-llama current model → no pi markers, no sampling line, no pi in the headline data", async () => {
+    const r = await statusReport(theme, { id: "gpt", provider: "other" } as any, [routerServer], "Sampling [off]: temp 0.80");
+    const lines = rows(r);
     expect(lines.some((l) => l.includes("Sampling ["))).toBe(false);
-
-    expect(lines.some((l) => l.includes("✓ active"))).toBe(false);
-    expect(lines.some((l) => l.includes("← active"))).toBe(false);
+    expect(lines.some((l) => l.includes("\u2190 pi"))).toBe(false);
+    expect(r.piModel).toBeUndefined();
   });
 
   it("a Strata server gets the VRAM it keeps for other programs, under the server", async () => {
@@ -139,7 +150,7 @@ describe("buildStatusLines", () => {
     });
     await new Promise<void>((r) => stub.listen(0, "127.0.0.1", r));
     try {
-      const lines = await buildStatusLines(undefined, [
+      const r = await statusReport(theme, undefined, [
         {
           server: { id: "local-strata", name: "Strata", url: `http://127.0.0.1:${(stub.address() as any).port}` },
           ready: true,
@@ -147,13 +158,13 @@ describe("buildStatusLines", () => {
           models: [],
         },
       ]);
-      expect(lines[1]).toBe("  VRAM: keeps 6144 MiB free · expert cache 3397/8042 slots (6.5/15.2 GiB) · 7727 MiB free on the card");
+      expect(rows(r)[1]).toBe("  VRAM: keeps 6144 MiB free \u00b7 expert cache 3397/8042 slots (6.5/15.2 GiB) \u00b7 7727 MiB free on the card");
     } finally {
       await new Promise<void>((r) => stub.close(() => r()));
     }
   });
 
-  it("empty single-mode server → No model loaded", async () => {
+  it("empty single-mode server → no model loaded", async () => {
     // A ready-but-empty server is reachable in production; /props must
     // answer, so use a live stub instead of an unreachable URL.
     const server = http.createServer((_req, res) => {
@@ -164,7 +175,7 @@ describe("buildStatusLines", () => {
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     try {
-      const lines = await buildStatusLines(undefined, [
+      const r = await statusReport(theme, undefined, [
         {
           server: { id: "local-1", name: "Local", url: `http://127.0.0.1:${(server.address() as any).port}` },
           ready: true,
@@ -172,9 +183,80 @@ describe("buildStatusLines", () => {
           models: [],
         },
       ]);
-      expect(lines).toEqual(["Local", "  ⚪ No model loaded"]);
+      expect(rows(r)).toEqual(["Local", "  \u25cb no model loaded"]);
+      expect(r.models).toBe(0);
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
+  });
+
+  it("a sleeping model is counted resident and raises the caveat", async () => {
+    const sleeping: ServerInfo = {
+      ...routerServer,
+      models: [
+        { id: "real-1", aliases: ["short"], status: { value: "sleeping", args: [] }, architecture: { input_modalities: ["text"] } },
+      ],
+    };
+    const r = await statusReport(theme, undefined, [sleeping]);
+    expect(r.sleeping).toBe(true);
+    expect(r.loaded).toBe(1);
+    // the endpoint that would report metrics is not called on a sleeping model
+    expect(rows(r).some((l) => l.includes("KV Cache"))).toBe(false);
+    const spec = statusSpec(theme, r);
+    expect(spec.caveat).toContain("would wake them");
+  });
+});
+
+describe("statusSpec (rendered)", () => {
+  const server: ServerInfo = {
+    server: { id: "local-1", name: "Local 1 (127.0.0.1:8080)", url: "http://127.0.0.1:1" },
+    ready: true,
+    mode: "router",
+    models: [
+      { id: "real-1", aliases: ["short"], status: { value: "loaded", args: ["--ctx-size", "1024"] }, architecture: { input_modalities: ["text"] } },
+      { id: "other-1", status: { value: "unloaded", args: [] }, architecture: { input_modalities: ["text"] } },
+    ],
+  };
+
+  const box = async (width: number, termRows = 0) =>
+    renderOverlay(theme, statusSpec(theme, await statusReport(theme, { id: "short", provider: "local-1" } as any, [server])), width, termRows);
+
+  it("keeps every line at the same visible width (box integrity)", async () => {
+    expect(new Set((await box(80)).map((l) => visibleWidth(l))).size).toBe(1);
+  });
+
+  it("leads with what pi is running on, and names the state glyphs at the foot", async () => {
+    const out = await box(80);
+    const text = out.join("\n");
+    expect(out[1]).toContain("llama-link status");
+    expect(text).toContain("pi: short");
+    expect(text).toContain("1 resident \u00b7 2 listed");
+    expect(text).toContain("Local 1 (127.0.0.1:8080)"); // the server is a section header
+    expect(text).toContain("\u25cf loaded"); // key line decodes the glyphs
+    expect(text).toContain("\u25cb unloaded");
+    expect(text).toContain("Esc or q to close");
+  });
+
+  it("holds the box at the kit's minimum width", async () => {
+    const out = await box(60);
+    expect(new Set(out.map((l) => visibleWidth(l))).size).toBe(1);
+    expect(out.join("\n")).toContain("Local 1 (127.0.0.1:8080)");
+  });
+
+  it("windows a tall report instead of losing its title in a short terminal", async () => {
+    const out = await box(80, 12); // cap 10: the chrome alone leaves no room for all the rows
+    expect(new Set(out.map((l) => visibleWidth(l))).size).toBe(1);
+    expect(out.length).toBeLessThanOrEqual(Math.floor(12 * 0.9));
+    expect(out[1]).toContain("llama-link status");
+    expect(out.join("\n")).toMatch(/rows 1\u2013\d+ of \d+/);
+  });
+
+  it("paints the state glyph in its role, and the pi marker in accent", async () => {
+    const r = await statusReport(mark, { id: "short", provider: "local-1" } as any, [server]);
+    const text = r.blocks.flatMap((b) => [b.title, ...b.lines]).join("\n");
+    expect(text).toContain("success:\u25cf"); // loaded
+    expect(text).toContain("dim:(loaded)"); // the state word is secondary to the glyph
+    expect(text).toContain("accent:\u2190");
+    expect(text).toContain("dim:\u25cb"); // the catalog row's unloaded mark is quiet
   });
 });
