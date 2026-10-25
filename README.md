@@ -325,3 +325,4 @@ Sections show:
 
 - Tests: `npx vitest run` — module-level tests (`thinking-style`, `thinking`, `server`, `metadata`, `models-json`, `sampling`, `provider`, `watch`, `status`, `ext-settings`), the vendored `ui-kit.ts` byte-hash against its source, incl. local-HTTP integration for discovery, `refreshModels` (publish/restore/stash/re-bake), and the inflight watcher (load phase) plus the index.ts switch glue (`session-switch.test.ts`: session-start offer, cross-server candidates, `/llama-load` server choice); the remaining pi glue is verified in a live session
 - Run `pi --extension .../index.ts` and test the hooks and commands in a live session
+- Type-check: `tsc -p tsconfig.json` (`strict`, `noEmit`, root `*.ts` only — the same options as gallop's and memory's). `extensions/node_modules` has no `typescript`, so this runs off a global `tsc`.
