@@ -285,7 +285,7 @@ The price is inference speed: on this box (iq3_s pack, RTX 4090) 6144 MiB reserv
 
 ## Status Display
 
-`/llama-model` is a ui-kit box (`ui-kit.ts`): title, then a headline that answers the question the command is for — which model pi is running, how many are resident, how many are listed, how many servers answer — then one section per server, then a key line for the state marks. `←` marks pi's own model. A sleeping model gets a caveat rather than a probe: the live figures stay hidden because requesting them would load it. State is never carried by colour alone: every row reads `● qwen3-14b · loaded`.
+`/llama-model` is a ui-kit box (`ui-kit.ts`): title, then a headline that answers the question the command is for — which model pi is running, how many are resident, how many are listed, how many servers answer — then one section per server, then a key line for the state marks. Each server's header names the stack behind the endpoint (`Local 1 (127.0.0.1:9931) · llama.cpp`, `Local 2 (127.0.0.1:8080) · Strata`) so every model row under it is attributable; an endpoint that never answered `/health` gets no stack named — the kind of a server that did not answer is unknown, not llama.cpp. `←` marks pi's own model. A sleeping model gets a caveat rather than a probe: the live figures stay hidden because requesting them would load it. State is never carried by colour alone: every row reads `● qwen3-14b · loaded`.
 
 Sections show:
 - **Model info**: name, status, context size, input modalities

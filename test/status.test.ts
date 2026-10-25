@@ -162,9 +162,48 @@ describe("statusReport", () => {
           models: [],
         },
       ]);
+      expect(rows(r)[0]).toBe("Strata \u00b7 Strata");
       expect(rows(r)[1]).toBe("  VRAM: keeps 6144 MiB free \u00b7 expert cache 3397/8042 slots (6.5/15.2 GiB) \u00b7 7727 MiB free on the card");
     } finally {
       await new Promise<void>((r) => stub.close(() => r()));
+    }
+  });
+
+  it("names the stack behind each endpoint in its section header", async () => {
+    // /health is what tells the two apart: Strata names its configured model
+    // there, llama-server answers {"status":"ok"}.
+    const serve = (health: any) => {
+      const srv = http.createServer((req, res) => {
+        res.setHeader("content-type", "application/json");
+        if (req.url === "/health" && health) res.end(JSON.stringify(health));
+        else if (req.url === "/models") res.end(JSON.stringify({ data: [] }));
+        else { res.statusCode = 404; res.end(); }
+      });
+      return new Promise<{ url: string; close: () => Promise<void> }>((r) =>
+        srv.listen(0, "127.0.0.1", () => {
+          const port = (srv.address() as any).port;
+          r({ url: `http://127.0.0.1:${port}`, close: () => new Promise((d) => srv.close(() => d())) });
+        }));
+    };
+    const endpoints = await Promise.all([
+      serve({ status: "ok" }),
+      serve({ status: "ok", model: "one" }),
+      serve(undefined), // answers /models and nothing else — /health 404s
+    ]);
+    try {
+      const r = await statusReport(theme, undefined, endpoints.map((e, i) => ({
+        server: { id: `local-${i}`, name: `Local ${i + 1}`, url: e.url },
+        ready: true,
+        mode: "single" as const,
+        models: [],
+      })));
+      expect(rows(r).filter((l) => !l.includes("no model loaded"))).toEqual([
+        "Local 1 \u00b7 llama.cpp",
+        "Local 2 \u00b7 Strata",
+        "Local 3", // an endpoint that never answered /health gets no stack named
+      ]);
+    } finally {
+      for (const e of endpoints) await e.close();
     }
   });
 

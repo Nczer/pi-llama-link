@@ -89,7 +89,10 @@ export function formatMetrics(m: MetricsData): string[] {
   return parts;
 }
 
-/** One server's section: its name (already decorated when it is down) and its rows. */
+/**
+ * One server's section: its name plus the stack behind it (when /health answered
+ * it) and its rows.
+ */
 export interface StatusBlock {
   title: string;
   lines: string[];
@@ -140,9 +143,17 @@ export async function statusReport(
       continue;
     }
 
+    // Which stack answers this endpoint, named in the title so every model row
+    // under it is attributable. Only an answer counts: an unanswered /health
+    // leaves the kind unknown, and falling back to llama.cpp would be a guess.
+    const kindInfo = await detectServer(server);
+    const title = kindInfo.reachable
+      ? `${server.name} ${theme.fg("dim", `\u00b7 ${kindLabel(kindInfo.kind)}`)}`
+      : server.name;
+
     // The card is shared with other GPU programs when Strata keeps part of it free:
     // server-wide figures, so they go under the server, not under a model.
-    if ((await detectServer(server)).kind === "strata") {
+    if (kindInfo.kind === "strata") {
       const vram = await fetchVram(server);
       if (vram) lines.push(`  ${theme.fg("dim", "VRAM:")} ${formatVram(vram)}`);
     }
@@ -232,7 +243,7 @@ export async function statusReport(
       }
     }
 
-    report.blocks.push({ title: server.name, lines });
+    report.blocks.push({ title, lines });
   }
 
   return report;
