@@ -398,9 +398,9 @@ describe("vramChoices", () => {
   it("card-relative toggles, the engine's own reserve, and a custom row", () => {
     const rows = server.vramChoices({ reserve_mib: 0, expert_slots: 8042 }, total);
     expect(rows.map((r) => r.kind)).toEqual(["set", "set", "set", "set", "set", "custom"]);
-    expect(rows[0].label).toBe("keep nothing free — the whole card for inference ●");   // what it does now
+    expect(rows[0].label).toBe("no buffer — the whole card for inference ●");   // what it does now
     expect(rows.slice(1, 4).map((r) => (r as { mib: number }).mib)).toEqual([6141, 12282, 18423]);
-    expect(rows[1].label).toContain("keep 6141 MiB free");
+    expect(rows[1].label).toContain("6141 MiB buffer");
     expect(rows[1].label).not.toContain("●");
     expect(rows[4]).toEqual({ kind: "set", mib: null, label: `back to what the engine started with (its "--vram-reserve-mib")` });
   });
@@ -412,7 +412,7 @@ describe("vramChoices", () => {
 });
 
 describe("parseVramArg", () => {
-  it("bare shows, off/0 keeps nothing, default asks the config, a number keeps it", () => {
+  it("bare shows, off/0 clears the buffer, default asks the config, a number sets it", () => {
     expect(server.parseVramArg("")).toEqual({ show: true });
     expect(server.parseVramArg("off")).toEqual({ mib: 0 });
     expect(server.parseVramArg("0")).toEqual({ mib: 0 });
@@ -426,20 +426,20 @@ describe("parseVramArg", () => {
 });
 
 describe("formatVram", () => {
-  it("the reserve, what the expert cache has left itself, what is free", () => {
+  it("the buffer, how much of the expert arena is mapped, what the card has left", () => {
     expect(server.formatVram(vramFigures)).toBe(
-      "keeps 6144 MiB free · expert cache 3397/8042 slots (6.5/15.2 GiB) · 7727 MiB free on the card",
+      "6144 MiB buffer · expert cache 3397/8042 slots (6.5/15.2 GiB) · 7727 MiB free on the card",
     );
-    expect(server.formatVram({ ...vramFigures, reserve_mib: 0 })).toContain("keeps nothing free");
-    // the engine's per-segment rounding can put "used" a couple MiB over the ceiling — never print that
+    expect(server.formatVram({ ...vramFigures, reserve_mib: 0 })).toContain("no buffer");
+    // the engine's per-segment rounding can put the mapped figure a couple MiB over the arena — never print that
     expect(server.formatVram({ ...vramFigures, reserve_mib: 0, expert_slots: 8042, expert_slots_full: 8042,
       expert_cache_mib: 15616, expert_cache_full_mib: 15614 })).toContain("slots (15.2/15.2 GiB)");
   });
   it("figures an unloaded engine leaves out, plus its note", () => {
     expect(server.formatVram({ reserve_mib: 6144, status: "not loaded", note: "applied when the model loads" })).toBe(
-      "keeps 6144 MiB free · applied when the model loads",
+      "6144 MiB buffer · applied when the model loads",
     );
-    expect(server.formatVram({ reserve_mib: null })).toBe("reserve: the engine's own");
+    expect(server.formatVram({ reserve_mib: null })).toBe("buffer: the engine's own");
   });
 });
 

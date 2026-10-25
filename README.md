@@ -18,8 +18,8 @@ Requires Pi ≥ 0.81.0 (`registerNativeProvider`, first tag v0.81.0).
 | `/llama-load` | Open model picker to load a model (router mode); Pi's current model switches to it |
 | `/llama-load <id>` | Load a specific model by ID (router mode); Pi's current model switches to it |
 | `/llama-sampling` | Tune generation sampling per thinking level (stored in `llama-metadata.json`, applied to the session) |
-| `/llama-vram` | Menu: the VRAM the Strata server pi runs on keeps free for other GPU programs, and what its expert cache has left itself |
-| `/llama-vram <mib>` | Keep that many MiB free (`off` = keep nothing, `default` = give back what the config asks) |
+| `/llama-vram` | Menu: the VRAM buffer the Strata server pi runs on holds back for other GPU programs, and how much of its expert arena is mapped |
+| `/llama-vram <mib>` | Set that many MiB as the buffer (`off` = no buffer, `default` = give back what the config asks) |
 | `/llama-version` | Overlay: what each configured server reports about its own build, one row per server (llama.cpp `b11717-848bbda90`, Strata `Strata 0.1.49.2`) |
 
 ## Servers
@@ -245,20 +245,25 @@ persisted `/props` metadata.
 
 ## Sharing VRAM with other programs (Strata)
 
-`/llama-vram` moves — while the engine runs — how much VRAM Strata keeps free for other GPU programs (a 3D app, a game,
+`/llama-vram` moves — while the engine runs — the VRAM buffer Strata holds back for other GPU programs (a 3D app, a game,
 another model). The expert cache shrinks or grows in ~100 ms: nothing reloads, and a request that is running finishes
 first. It acts on the server pi's current model runs on; a server without the knob refuses (see the caveats).
 
+The cache's figures come in a pair: what the engine has mapped now, and the arena it allocated at load
+(`expert_slots`/`expert_slots_full`, `expert_cache_mib`/`expert_cache_full_mib` — Strata's names). Equal figures are the
+untouched state: the whole arena is in VRAM, so every expert answers from there. A buffer unmaps the tail of the arena,
+and those experts are computed on the CPU instead — that gap is the speed price, not an error.
+
 | Argument | Effect |
 | --- | --- |
-| *(none)* | Menu: keep nothing free, ¼ / ½ / ¾ of the card's MiB (the total comes from the server, never invented), back to the reserve the engine started with, or a number typed in. The row matching the engine's current reserve is marked; after a move the menu reopens with fresh figures, Esc leaves |
-| `<mib>` | Keep that many MiB free for other programs |
-| `off` | Keep nothing free — the whole card goes back to inference |
-| `default` | Return to the reserve the engine started with: the `--vram-reserve-mib` it was launched with (Strata's own page writes that flag as its `vram_reserve_mib` setting) |
+| *(none)* | Menu: no buffer, ¼ / ½ / ¾ of the card's MiB as the buffer (the total comes from the server, never invented), back to the buffer the engine started with, or a number typed in. The row matching the engine's current buffer is marked; after a move the menu reopens with fresh figures, Esc leaves |
+| `<mib>` | Set that many MiB as the buffer |
+| `off` | No buffer — the whole card goes back to inference |
+| `default` | Return to the buffer the engine started with: the `--vram-reserve-mib` it was launched with (Strata's own page writes that flag as its `vram_reserve_mib` setting) |
 
-The config side lives in Strata (`"vram_elastic": true` makes it possible; `--vram-reserve-mib <MiB>` in the run config's `args` is what the engine keeps free at load, and `0` means the whole card is inference's and the menu is how room gets handed over).
-The price is inference speed: on this box (iq3_s pack, RTX 4090) 6144 MiB reserved decoded at 72-78 tok/s against
-99-131 tok/s unreserved. `/llama-model` shows the same figures under the server, so the hand-back is visible.
+The config side lives in Strata (`"vram_elastic": true` makes it possible; `--vram-reserve-mib <MiB>` in the run config's `args` is the buffer the engine starts with, and `0` means the whole card is inference's and the menu is how room gets handed over).
+The price is inference speed: on this box (iq3_s pack, RTX 4090) a 6144 MiB buffer decoded at 72-78 tok/s against
+99-131 tok/s with no buffer. `/llama-model` shows the same figures under the server, so the hand-back is visible.
 
 ## Architecture
 
@@ -293,7 +298,7 @@ Sections show:
 - **Active generation** (from `/slots`): active/total slots, tokens decoded, remaining
 - **Metrics** (from `/metrics`, requires `--metrics` flag): KV cache %, gen/prefill tok/s, queue depth
 - **Available models**: every registered model with its state mark — the ones the catalog filter hides are listed too, which is why the headline counts resident and listed separately
-- **Shared VRAM** (Strata servers only, from `/v1/status`): MiB kept free for other GPU programs, the expert cache's share of the card, what is free now
+- **Shared VRAM** (Strata servers only, from `/v1/status`): the buffer held back for other GPU programs, how much of the expert arena is mapped (slots and GiB), what the card has free now
 - **Sampling** (active model only): values in effect for the current thinking level — composed from the baked tuning and any hand-written `modelOverrides` — tuned or server-default, file reads only, no API call
 
 ## Gotchas
@@ -317,7 +322,7 @@ Sections show:
 - **Hand-written `modelOverrides` win**: Pi composes `models.json` `modelOverrides` over dynamic providers last, so an override for a tuned key shadows the tuning. `/llama-sampling` reports this instead of fighting it — removing the override key is what re-activates the tuning.
 - **Thinking level survives a live re-apply**: `pi.setModel` re-derives the level from settings (per-model default > global default > current session), so `reapplyModel` restores the session level explicitly afterwards.
 - **`/llama-vram` is Strata-only**: llama.cpp has no such route, and the command says so instead of targeting a slot that cannot share. It needs the engine started with `"vram_elastic": true`; without it the figures are missing, the menu offers no fractions, and the engine refuses the resize.
-- **A runtime reserve dies with the engine process**: `/llama-vram off` (or any number) lasts until the engine stops — a restart goes back to the engine's `--vram-reserve-mib`. `/llama-vram default` is how you get back to that reserve without restarting.
+- **A runtime buffer dies with the engine process**: `/llama-vram off` (or any number) lasts until the engine stops — a restart goes back to the engine's `--vram-reserve-mib`. `/llama-vram default` is how you get back to that buffer without restarting.
 - **An unloaded engine defers, it does not refuse**: `POST /v1/vram` answers `{"status": "not loaded", …}` and applies the reserve when the model loads again; the expert-cache figures come back with that load.
 - **`/llama-vram` belongs to the server pi runs on**: the knob lives in one engine, so `pickVramTarget` asks the server that owns pi's current model and refuses when that server has no knob — it never reaches past an unsupported llama.cpp server into another server's Strata engine. Only when pi runs on no configured server (a cloud model, or none) does a lone Strata server stand in; several Strata servers with pi on neither → it asks rather than guessing.
 - **`/llama-version` reports the servers, never a binary on `$PATH`**: each row is what that server says about itself (`/props` `build_info`), so the figure belongs to the process answering, not to whatever `llama-server` the shell would launch. `/props?autoload=false` keeps the question from waking a router's model; a Strata engine that is unloaded 503s `/props`, so its `/v1/status` `engine` figure answers instead. A row that gets nothing says which case it is (`not answering` / `answers, reports no build`) — an old llama.cpp build has no `build_info` to give.

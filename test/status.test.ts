@@ -163,7 +163,7 @@ describe("statusReport", () => {
         },
       ]);
       expect(rows(r)[0]).toBe("Strata \u00b7 Strata");
-      expect(rows(r)[1]).toBe("  VRAM: keeps 6144 MiB free \u00b7 expert cache 3397/8042 slots (6.5/15.2 GiB) \u00b7 7727 MiB free on the card");
+      expect(rows(r)[1]).toBe("  VRAM: 6144 MiB buffer \u00b7 expert cache 3397/8042 slots (6.5/15.2 GiB) \u00b7 7727 MiB free on the card");
     } finally {
       await new Promise<void>((r) => stub.close(() => r()));
     }

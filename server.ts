@@ -519,12 +519,12 @@ export function vramChoices(figures: VramStatus | null, totalMib: number | null)
   // undefined when the engine gave no figures at all: then nothing is marked, because nothing is known
   const now = figures && typeof figures.reserve_mib !== "undefined" ? figures.reserve_mib : undefined;
   const rows: VramChoice[] = [
-    { kind: "set", mib: 0, label: `keep nothing free — the whole card for inference${now === 0 ? " ●" : ""}` },
+    { kind: "set", mib: 0, label: `no buffer — the whole card for inference${now === 0 ? " ●" : ""}` },
   ];
   if (typeof totalMib === "number" && totalMib > 0) {
     for (const [share, frac] of [["\u00bc", 0.25], ["\u00bd", 0.5], ["\u00be", 0.75]] as const) {
       const mib = Math.round(totalMib * frac);
-      rows.push({ kind: "set", mib, label: `keep ${mib} MiB free — ${share} of the card's ${totalMib} MiB${now === mib ? " ●" : ""}` });
+      rows.push({ kind: "set", mib, label: `${mib} MiB buffer — ${share} of the card's ${totalMib} MiB${now === mib ? " ●" : ""}` });
     }
   }
   rows.push({
@@ -574,8 +574,8 @@ export async function setVramReserve(server: ServerConfig, mib: number | null): 
   return rpc<VramStatus>(server, "/v1/vram", { reserve_mib: mib });
 }
 
-/** `/llama-vram` argument: "" shows, `off`/`0` keeps nothing free (full speed), `default` gives back
- *  the engine's own start reserve, a number keeps that many MiB. null: not one of these — the caller says so. */
+/** `/llama-vram` argument: "" shows, `off`/`0` clears the buffer (full speed), `default` gives back
+ *  the engine's own start reserve, a number is the buffer in MiB. null: not one of these — the caller says so. */
 export function parseVramArg(arg: string): { show: true } | { mib: number | null } | null {
   const a = arg.trim().toLowerCase();
   if (!a) return { show: true };
@@ -585,14 +585,16 @@ export function parseVramArg(arg: string): { show: true } | { mib: number | null
   return Number.isInteger(n) && n > 0 ? { mib: n } : null;
 }
 
+/** The figures in words — one line, shared by the status row and by `/llama-vram`'s reply: the
+ *  buffer the engine holds, what it started with, what the card has left. */
 export function formatVram(v: VramStatus): string {
   const gib = (mib: number) => (mib / 1024).toFixed(1);
   const parts: string[] = [];
-  if (typeof v.reserve_mib === "number") parts.push(v.reserve_mib ? `keeps ${v.reserve_mib} MiB free` : "keeps nothing free");
-  else if (v.reserve_mib === null) parts.push("reserve: the engine's own");   // asked for nothing, config included
+  if (typeof v.reserve_mib === "number") parts.push(v.reserve_mib ? `${v.reserve_mib} MiB buffer` : "no buffer");
+  else if (v.reserve_mib === null) parts.push("buffer: the engine's own");   // asked for nothing, config included
   if (typeof v.expert_slots_full === "number" && typeof v.expert_cache_full_mib === "number") {
-    // Strata counts each segment's share separately, so the used figure can sit a couple MiB over the
-    // ceiling; never print a cache larger than the one it fits in
+    // Strata counts each segment's share separately, so the mapped figure can sit a couple MiB over the
+    // arena the engine allocated; never print a cache larger than the one it fits in
     const full = v.expert_cache_full_mib;
     const used = Math.min(v.expert_cache_mib ?? 0, full);
     parts.push(`expert cache ${v.expert_slots}/${v.expert_slots_full} slots (${gib(used)}/${gib(full)} GiB)`);

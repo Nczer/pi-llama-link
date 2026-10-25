@@ -876,12 +876,12 @@ async function vramMenu(ctx: ExtensionCommandContext, target: ServerConfig): Pro
     let mib: number | null = chosen.kind === "set" ? chosen.mib : null;
     if (chosen.kind === "custom") {
       const card = view.totalMib ? `the card has ${view.totalMib} MiB` : "the card total is unknown";
-      const raw = await ctx.ui.input(`VRAM to keep free, MiB (empty changes nothing) — ${card}`, "e.g. 6144; 0 keeps nothing");
+      const raw = await ctx.ui.input(`Buffer size in MiB (empty changes nothing) — ${card}`, "e.g. 6144; 0 = no buffer");
       if (raw === undefined) continue;                // Esc: back to the list
       if (!raw.trim()) continue;
       const parsed = parseVramArg(raw.trim());
       if (!parsed || !("mib" in parsed)) {
-        ctx.ui.notify(`/llama-vram: a whole number of MiB (0 keeps nothing) — not "${raw.trim()}"`, "error");
+        ctx.ui.notify(`/llama-vram: a whole number of MiB (0 = no buffer) — not "${raw.trim()}"`, "error");
         continue;
       }
       mib = parsed.mib;
@@ -895,11 +895,11 @@ async function vramMenu(ctx: ExtensionCommandContext, target: ServerConfig): Pro
   }
 }
 
-/** `/llama-vram` — the VRAM a Strata engine keeps free for other GPU programs, live. */
+/** `/llama-vram` — the VRAM buffer a Strata engine holds for other GPU programs, live. */
 async function vramCommand(ctx: ExtensionCommandContext, arg: string): Promise<void> {
   const req = parseVramArg(arg);
   if (!req) {
-    ctx.ui.notify(`/llama-vram: <MiB> keeps that much free, "off" keeps nothing, "default" gives back the engine's own reserve — not "${arg}"`, "error");
+    ctx.ui.notify(`/llama-vram: <MiB> sets the buffer, "off" clears it, "default" gives back the engine's own — not "${arg}"`, "error");
     return;
   }
   const servers = resolveServers();
@@ -1043,7 +1043,7 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("llama-vram", {
-    description: "Show or move the VRAM Strata keeps free for other GPU programs",
+    description: "Show or move the VRAM buffer Strata holds for other GPU programs",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       await vramCommand(ctx, args.trim());
     },
