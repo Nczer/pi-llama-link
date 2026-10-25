@@ -594,10 +594,15 @@ export function formatVram(v: VramStatus): string {
   else if (v.reserve_mib === null) parts.push("buffer: the engine's own");   // asked for nothing, config included
   if (typeof v.expert_slots_full === "number" && typeof v.expert_cache_full_mib === "number") {
     // Strata counts each segment's share separately, so the mapped figure can sit a couple MiB over the
-    // arena the engine allocated; never print a cache larger than the one it fits in
+    // arena the engine allocated; never print a cache larger than the one it fits in. Mapped == allocated is
+    // the untouched state — the arena is whole in VRAM — so it is printed once, not as a pair.
     const full = v.expert_cache_full_mib;
     const used = Math.min(v.expert_cache_mib ?? 0, full);
-    parts.push(`expert cache ${v.expert_slots}/${v.expert_slots_full} slots (${gib(used)}/${gib(full)} GiB)`);
+    const slots = typeof v.expert_slots === "number"
+      ? (v.expert_slots === v.expert_slots_full ? `${v.expert_slots} slots` : `${v.expert_slots}/${v.expert_slots_full} slots`)
+      : null;
+    const bytes = used >= full ? `${gib(full)} GiB` : `${gib(used)}/${gib(full)} GiB`;
+    parts.push(`expert cache ${[slots, bytes].filter(Boolean).join(", ")}`);
   }
   if (typeof v.vram_free_mib === "number") parts.push(`${v.vram_free_mib} MiB free on the card`);
   if (v.note) parts.push(v.note);

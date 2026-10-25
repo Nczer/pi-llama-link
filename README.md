@@ -252,7 +252,17 @@ first. It acts on the server pi's current model runs on; a server without the kn
 The cache's figures come in a pair: what the engine has mapped now, and the arena it allocated at load
 (`expert_slots`/`expert_slots_full`, `expert_cache_mib`/`expert_cache_full_mib` — Strata's names). Equal figures are the
 untouched state: the whole arena is in VRAM, so every expert answers from there. A buffer unmaps the tail of the arena,
-and those experts are computed on the CPU instead — that gap is the speed price, not an error.
+and those experts are computed on the CPU instead — that gap is the speed price, not an error. The display follows the
+pair: equal figures print once (`expert cache 8037 slots, 15.2 GiB`), a hand-back prints them twice
+(`expert cache 3397/8042 slots, 6.5/15.2 GiB`).
+
+Nothing unmaps the arena by itself: the cache does not evict, so unequal figures are never pressure. What moves it is a
+buffer set at launch (`--vram-reserve-mib`) or at runtime (`/llama-vram`), and Strata's vision encoder, which keeps
+`elastic_mib` (default 2048) free on top of the buffer while it runs — so an image can make the pair differ by itself,
+and it grows back when the encoder stops. Shrinking stops at a floor (128 slots plus the smallest prompt-path loan), so
+an ask larger than the card stops there with `vram_free_mib` short of the number; that answers as a plain 200, so the
+pair is how the miss is seen. Growing back is asked for, not waited for: `default` or a smaller number maps segments
+back, and a server restart forgets the buffer and starts whole.
 
 | Argument | Effect |
 | --- | --- |

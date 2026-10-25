@@ -428,12 +428,18 @@ describe("parseVramArg", () => {
 describe("formatVram", () => {
   it("the buffer, how much of the expert arena is mapped, what the card has left", () => {
     expect(server.formatVram(vramFigures)).toBe(
-      "6144 MiB buffer · expert cache 3397/8042 slots (6.5/15.2 GiB) · 7727 MiB free on the card",
+      "6144 MiB buffer · expert cache 3397/8042 slots, 6.5/15.2 GiB · 7727 MiB free on the card",
     );
     expect(server.formatVram({ ...vramFigures, reserve_mib: 0 })).toContain("no buffer");
+    // mapped == allocated is the untouched arena: it prints once, because a pair of equal numbers reads as a bug
+    const whole = { ...vramFigures, reserve_mib: 0, expert_slots: 8042, expert_slots_full: 8042 };
+    expect(server.formatVram({ ...whole, expert_cache_mib: 15614, expert_cache_full_mib: 15614 })).toBe(
+      "no buffer · expert cache 8042 slots, 15.2 GiB · 7727 MiB free on the card",
+    );
     // the engine's per-segment rounding can put the mapped figure a couple MiB over the arena — never print that
-    expect(server.formatVram({ ...vramFigures, reserve_mib: 0, expert_slots: 8042, expert_slots_full: 8042,
-      expert_cache_mib: 15616, expert_cache_full_mib: 15614 })).toContain("slots (15.2/15.2 GiB)");
+    expect(server.formatVram({ ...whole, expert_cache_mib: 15616, expert_cache_full_mib: 15614 })).toBe(
+      "no buffer · expert cache 8042 slots, 15.2 GiB · 7727 MiB free on the card",
+    );
   });
   it("figures an unloaded engine leaves out, plus its note", () => {
     expect(server.formatVram({ reserve_mib: 6144, status: "not loaded", note: "applied when the model loads" })).toBe(
