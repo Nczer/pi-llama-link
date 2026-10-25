@@ -300,15 +300,15 @@ The price is inference speed: on this box (iq3_s pack, RTX 4090) a 6144 MiB buff
 
 ## Status Display
 
-`/llama-model` is a ui-kit box (`ui-kit.ts`): title, then a headline that answers the question the command is for — which model pi is running, how many are resident, how many are listed, how many servers answer — then one section per server, then a key line for the state marks. Each server's header names the stack behind the endpoint (`Local 1 (127.0.0.1:9931) · llama.cpp`, `Local 2 (127.0.0.1:8080) · Strata`) so every model row under it is attributable; an endpoint that never answered `/health` gets no stack named — the kind of a server that did not answer is unknown, not llama.cpp. `←` marks pi's own model. A sleeping model gets a caveat rather than a probe: the live figures stay hidden because requesting them would load it. State is never carried by colour alone: every row reads `● qwen3-14b · loaded`.
+`/llama-model` is a ui-kit box (`ui-kit.ts`): title, then a headline that answers the question the command is for — which model pi is running, how many are in memory, how many are listed, how many servers answer — then one section per server, then a key line for the state marks. Each server's header names the stack behind the endpoint (`Local 1 (127.0.0.1:9931) · llama.cpp`, `Local 2 (127.0.0.1:8080) · Strata`) so every model row under it is attributable; an endpoint that never answered `/health` gets no stack named — the kind of a server that did not answer is unknown, not llama.cpp. `←` marks pi's own model. A sleeping model gets a caveat rather than a probe: the live figures stay hidden because requesting them would load it. State is never carried by colour alone: every row reads `● qwen3-14b · loaded`.
 
 Sections show:
 - **Model info**: name, status, context size, input modalities
 - **Metadata** (from `/v1/models`): params, vocab size, file size, training context
 - **Active generation** (from `/slots`): active/total slots, tokens decoded, remaining
 - **Metrics** (from `/metrics`, requires `--metrics` flag): KV cache %, gen/prefill tok/s, queue depth
-- **Available models**: every registered model with its state mark — the ones the catalog filter hides are listed too, which is why the headline counts resident and listed separately
-- **Shared VRAM** (Strata servers only, from `/v1/status`): the buffer held back for other GPU programs, how much of the expert arena is mapped (slots and GiB), what the card has free now
+- **Available models**: every registered model with its state mark — the ones the catalog filter hides are listed too, which is why the headline counts in memory and listed separately
+- **Shared VRAM** (Strata servers only, from `/v1/status`): the buffer held back for other GPU programs, how much of the expert arena is mapped (slots and GiB, once while it is whole), what the card has free now
 - **Sampling** (active model only): values in effect for the current thinking level — composed from the baked tuning and any hand-written `modelOverrides` — tuned or server-default, file reads only, no API call
 
 ## Gotchas

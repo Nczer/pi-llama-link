@@ -103,7 +103,7 @@ export interface StatusReport {
   servers: number;
   serversDown: number;
   models: number; // models the catalog offers (auto-exposed cache entries excluded)
-  loaded: number; // resident ones among them (loaded or sleeping)
+  loaded: number; // ones with their weights in memory among them (loaded or sleeping)
   sleeping: boolean; // any sleeping model — see the caveat in statusSpec
   piModel?: string; // display id, when pi is running on one of these servers
 }
@@ -250,14 +250,14 @@ export async function statusReport(
 }
 
 /**
- * The overlay spec. The headline answers "what is pi running on, and what is
- * resident" before anything else; the caveat names the one thing this view does
+ * The overlay spec. The headline answers "what is pi running on, and what is in
+ * memory" before anything else; the caveat names the one thing this view does
  * not show on purpose; the key line decodes the state glyphs.
  */
 export function statusSpec(theme: Theme, r: StatusReport): OverlaySpec {
   const head: string[] = [];
   if (r.piModel) head.push(theme.fg("accent", `pi: ${r.piModel}`));
-  head.push(r.models ? `${r.loaded} resident \u00b7 ${r.models} listed` : `no models on ${r.servers} server(s)`);
+  head.push(r.models ? `${r.loaded} in memory \u00b7 ${r.models} listed` : `no models on ${r.servers} server(s)`);
   if (r.serversDown) head.push(theme.fg("error", `${r.serversDown}/${r.servers} server(s) down`));
 
   const body: Block[] = r.blocks.map((b) => section(b.title, raw(() => b.lines)));

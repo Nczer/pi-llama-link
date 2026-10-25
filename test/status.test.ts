@@ -233,7 +233,7 @@ describe("statusReport", () => {
     }
   });
 
-  it("a sleeping model is counted resident and raises the caveat", async () => {
+  it("a sleeping model is counted in memory and raises the caveat", async () => {
     const sleeping: ServerInfo = {
       ...routerServer,
       models: [
@@ -273,7 +273,7 @@ describe("statusSpec (rendered)", () => {
     const text = out.join("\n");
     expect(out[1]).toContain("llama-link status");
     expect(text).toContain("pi: short");
-    expect(text).toContain("1 resident \u00b7 2 listed");
+    expect(text).toContain("1 in memory \u00b7 2 listed");
     expect(text).toContain("Local 1 (127.0.0.1:8080)"); // the server is a section header
     expect(text).toContain("\u25cf loaded"); // key line decodes the glyphs
     expect(text).toContain("\u25cb unloaded");
