@@ -1,10 +1,9 @@
 /**
- * index.ts model-switching glue: the session-start auto-switch (the current
- * model is unusable when its own server doesn't answer or it isn't loaded
- * there, and any loaded model on a reachable server is then a candidate,
- * cross-server — picked deterministically, no dialog) and the /llama-load
- * server choice (pinned to the current model's provider only while that
- * server answers).
+ * index.ts model-switching glue: the session-start line (ONE notify naming
+ * where pi's model lives, because pi keeps one status line for every
+ * extension; the only session-start switch is the rescue when pi's own slot
+ * does not answer) and the /llama-load server choice (pinned to the current
+ * model's provider only while that server answers).
  *
  * HOME is redirected to a temp dir BEFORE importing index.ts (settings,
  * models.json and the metadata store are HOME-bound).
@@ -23,8 +22,23 @@ mkdirSync(agentDir, { recursive: true });
 const mod: any = await import("../index");
 const server = await import("../server");
 
-/** Minimal router-mode fake: /models listing + /models/load|unload. */
-async function fakeRouter(models: Record<string, string>): Promise<string> {
+type FakeEntry = { id: string; aliases?: string[]; status?: { value: string } };
+
+/**
+ * Minimal router-mode fake: /models listing + /models/load|unload.
+ * `failFirst` answers 503 to that many requests — so a later probe sees a
+ * different server state than an earlier one (the rescue's re-probe).
+ */
+async function fakeRouter(models: Record<string, string>, failFirst = 0): Promise<string> {
+  return fakeRouterRaw(
+    Object.entries(models).map(([id, value]) => ({ id, status: { value } })),
+    failFirst,
+  );
+}
+
+/** The same fake over raw /models entries (aliases, states, unknown ids). */
+async function fakeRouterRaw(data: FakeEntry[], failFirst = 0): Promise<string> {
+  let seen = 0;
   const s = await new Promise<http.Server>((resolve) => {
     const srv = http.createServer((req, res) => {
       const send = (code: number, body: unknown) => {
@@ -32,15 +46,15 @@ async function fakeRouter(models: Record<string, string>): Promise<string> {
         res.end(JSON.stringify(body));
       };
       const url = (req.url || "").split("?")[0];
-      if (url === "/models") {
-        return send(200, { data: Object.entries(models).map(([id, value]) => ({ id, status: { value } })) });
-      }
+      if (seen++ < failFirst) return send(503, { error: { code: 503, message: "not running" } });
+      if (url === "/models") return send(200, { data });
       if (url === "/models/load" || url === "/models/unload") {
         let body = "";
         req.on("data", (c) => (body += c));
         req.on("end", () => {
           const { model } = JSON.parse(body || "{}");
-          models[model] = url === "/models/load" ? "loaded" : "unloaded";
+          const hit = data.find((e) => e.id === model || e.aliases?.includes(model));
+          if (hit) hit.status = { value: url === "/models/load" ? "loaded" : "unloaded" };
           send(200, { success: true });
         });
         return;
@@ -120,82 +134,114 @@ async function run(
 
 const portOf = (url: string) => url.replace(/^https?:\/\//, "");
 
-describe("session-start switch", () => {
-  it("switches to a loaded model on another server when the current one is unreachable", async () => {
-    const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
-    useSettings(DEAD, live);
-    const r = await run({ provider: "local-1", id: "m1" });
+/**
+ * One line, always. pi's showStatus rewrites the last status line rather than
+ * appending (verified against the installed bundle), so the startup line is the
+ * only thing pi leaves on screen — assert it is the LAST info notice.
+ */
+const lastInfo = (notices: string[]) =>
+  [...notices].reverse().find((n) => n.startsWith("info:"));
 
-    expect(r.notices).toContain(`info: llama-link: Local 1 (${portOf(DEAD)}) not available`);
-    expect(r.notices).toContain(
-      `info: llama-link: switched to m2 on Local 2 (${portOf(live)}) — current model m1 is on Local 1 (${portOf(DEAD)}), which is not available`,
-    );
-    expect(r.setModels).toEqual(["local-2/m2"]);
+describe("session-start line", () => {
+  it("names where pi's model lives, address-free", async () => {
+    const live = await fakeRouter({ m1: "loaded", m2: "unloaded" });
+    useSettings(live, null);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.notices).toEqual([`info: llama-link: m1 loaded on Local 1`]);
+    expect(r.setModels).toEqual([]);
   });
 
-  it("never asks — the switch is a notification, not a dialog", async () => {
-    const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
-    useSettings(DEAD, live);
-    const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.dialog).toBeUndefined();
+  it("uses the state word the server gives — sleeping and loading included", async () => {
+    const live = await fakeRouter({ m1: "sleeping", m2: "loading" });
+    useSettings(live, null);
+    expect((await run({ provider: "local-1", id: "m1" })).notices).toEqual([
+      `info: llama-link: m1 sleeping on Local 1`,
+    ]);
+    expect((await run({ provider: "local-1", id: "m2" })).notices).toEqual([
+      `info: llama-link: m2 loading on Local 1`,
+    ]);
   });
 
-  it("prefers a loaded model on the current model's own server over a remote one", async () => {
-    // Switching inside one server changes less than switching servers.
-    const own = await fakeRouter({ m1: "unloaded", m2: "loaded" });
-    const remote = await fakeRouter({ m3: "loaded" });
-    useSettings(own, remote);
-    const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.setModels).toEqual(["local-1/m2"]);
-    expect(r.notices).toContain(
-      `info: llama-link: switched to m2 on Local 1 (${portOf(own)}) — current model m1 is not loaded on Local 1 (${portOf(own)})`,
-    );
-  });
-
-  it("switches same-server when the current model simply isn't loaded", async () => {
+  it("says `not loaded`, without a load hint, when the slot answers and the model does not", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.setModels).toEqual(["local-1/m2"]);
-    expect(r.notices.some((n) => /unreachable/.test(n))).toBe(false);
+    expect(r.notices).toEqual([`info: llama-link: m1 not loaded on Local 1`]);
+    expect(r.setModels).toEqual([]);
+  });
+
+  it("never switches while every slot answers, even with pi's model unloaded", async () => {
+    // Both servers up: pi's model choice is the user's, however little is resident.
+    const own = await fakeRouter({ m1: "unloaded" });
+    const remote = await fakeRouter({ m2: "loaded" });
+    useSettings(own, remote);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual([]);
+    expect(r.dialog).toBeUndefined();
+    expect(lastInfo(r.notices)).toBe(`info: llama-link: m1 not loaded on Local 1`);
+  });
+
+  it("switches only as a rescue: pi's own slot does not answer", async () => {
+    const live = await fakeRouter({ m2: "loaded" });
+    useSettings(DEAD, live);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual(["local-2/m2"]);
+    expect(r.dialog).toBeUndefined();
+    expect(lastInfo(r.notices)).toBe(
+      `info: llama-link: Local 1 not reachable — switched to m2 on Local 2`,
+    );
+  });
+
+  it("keeps pi's model when another slot serves the same alias", async () => {
+    const live = await fakeRouter({ m1: "loaded" });
+    useSettings(DEAD, live);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual(["local-2/m1"]);
+    expect(lastInfo(r.notices)).toBe(
+      `info: llama-link: Local 1 not reachable — switched to m1 on Local 2`,
+    );
+  });
+
+  it("re-probes: a slot that came back is reported, not switched away from", async () => {
+    // Dead for the session-start gather, back up for the rescue's re-probe.
+    const flaky = await fakeRouter({ m1: "loaded" }, 1);
+    const live = await fakeRouter({ m2: "loaded" });
+    useSettings(flaky, live);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual([]);
+    expect(lastInfo(r.notices)).toBe(`info: llama-link: m1 loaded on Local 1`);
+  });
+
+  it("says only that nothing answers when no slot answers", async () => {
+    useSettings(DEAD, "http://127.0.0.1:2");
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.notices).toEqual([`info: llama-link: no local server reachable`]);
+    expect(r.setModels).toEqual([]);
+  });
+
+  it("says nothing for a model this extension does not serve, and announces no dead slot", async () => {
+    const live = await fakeRouter({ m2: "loaded" });
+    useSettings(DEAD, live);
+    const r = await run({ provider: "anthropic", id: "claude" });
+    expect(r.notices).toEqual([]);
+    expect(r.setModels).toEqual([]);
+    expect(r.dialog).toBeUndefined();
   });
 
   it("headless switches nothing and says nothing (notify is a no-op there)", async () => {
-    const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
+    const live = await fakeRouter({ m2: "loaded" });
     useSettings(DEAD, live);
     const r = await run({ provider: "local-1", id: "m1" }, undefined, undefined, false);
     expect(r.setModels).toEqual([]);
     expect(r.notices).toEqual([]);
   });
 
-  it("switches nothing when the current model is loaded where it belongs", async () => {
-    const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
-    useSettings(live, null);
-    const r = await run({ provider: "local-1", id: "m2" });
-    expect(r.dialog).toBeUndefined();
-    expect(r.setModels).toEqual([]);
-    expect(r.notices).toContain(`info: llama-link: m2 loaded on Local 1 (${portOf(live)}) — current model`);
-  });
-
-  it("waits instead of switching while the current model is still loading", async () => {
-    const live = await fakeRouter({ m1: "loading", m2: "loaded" });
-    useSettings(live, null);
+  it("reads pi's model by alias, not only by the server's own id", async () => {
+    // Router listing whose model id is not the pi-visible alias.
+    const s = await fakeRouterRaw([{ id: "/models/m1.gguf", aliases: ["m1"], status: { value: "loaded" } }]);
+    useSettings(s, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.dialog).toBeUndefined();
-    expect(r.setModels).toEqual([]);
-  });
-
-  it("announces loaded models and the dead slot but never switches for a non-llama current model", async () => {
-    const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
-    useSettings(DEAD, live);
-    const r = await run({ provider: "anthropic", id: "claude" });
-    expect(r.dialog).toBeUndefined();
-    expect(r.setModels).toEqual([]);
-    expect(r.notices).toContain(`info: llama-link: m2 loaded on Local 2 (${portOf(live)})`);
-    // A slot that does not answer is announced whoever the current model is —
-    // plainly, because its models stay registered from the last known catalog.
-    expect(r.notices).toContain(`info: llama-link: Local 1 (${portOf(DEAD)}) not available`);
-    expect(r.notices.some((n) => /^(warning|error):/.test(n))).toBe(false);
+    expect(r.notices).toEqual([`info: llama-link: m1 loaded on Local 1`]);
   });
 });
 

@@ -255,6 +255,16 @@ export function resolveServers(): ServerConfig[] {
   return servers;
 }
 
+/**
+ * The address-free server label (`Local 1`): one-line notices name a slot by
+ * what pi's model ids already use, not by host:port. The full name (with the
+ * address) is what the overlays and command output print — the address belongs
+ * where the user goes to diagnose, not in a status line.
+ */
+export function shortName(server: ServerConfig): string {
+  return server.name.replace(/\s\([^)]*\)$/, "");
+}
+
 function resolveApiKeyFromDisk(serverId: string): string {
   const authPath = join(agentDir(), "auth.json");
   if (!existsSync(authPath)) return API_KEY_PLACEHOLDER;
@@ -819,9 +829,11 @@ export class ModelInspector {
     return this.cachedData!;
   }
 
-  async status(modelId: string): Promise<string> {
+  async status(modelIdOrAlias: string): Promise<string> {
     const data = await this.fetchData();
-    const model = data.find((m) => m.id === modelId);
+    // Alias-tolerant: a pi model id is the alias, not necessarily the server's
+    // own model id.
+    const model = data.find((m) => matchModel(m, modelIdOrAlias));
     if (!model) return "failed";
 
     // Router mode: status from /models data

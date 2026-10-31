@@ -76,6 +76,7 @@ import {
   formatVram,
   ModelInspector,
   matchModel,
+  shortName,
   isAutoExposedCacheEntry,
   type ServerInfo,
   type ServerMode,
@@ -438,146 +439,146 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
   if (loaded) await switchToLoaded(pi, ctx, server, selected.id);
 }
 
-// ── Session-start notice ──────────────────────────────────────────────
-
-/** A loaded model on a reachable server, tagged with the server it lives on. */
-interface LoadedCandidate {
-  server: ServerConfig;
-  id: string;
-  name: string;
-  aliases?: string[];
-  status: string;
-}
+// ── Session-start line ────────────────────────────────────────────────
 
 /**
- * Announce loaded models at session start so the user can see at a glance
- * whether the server's loaded model is the one Pi has selected.
- * A slot that does not answer is announced too — plainly, its models stay
- * registered from the last known catalog, so the line only states why they
- * cannot serve requests. The current model is unusable when its own server
- * doesn't answer or it isn't loaded there; then every loaded model on a
- * reachable server is a switch candidate (an unloaded-but-free server is not a
- * conflict, and neither is a load still in flight).
+ * State word for the startup line. `unloaded` and `failed` are one phrase: to
+ * the user both mean no context is resident and the model may or may not be in
+ * RAM, and the phrase is not a call to action — loading is what the user
+ * decides, not what this line suggests.
  */
-async function announceLoadedModels(
+const STARTUP_STATE_WORD: Record<string, string> = {
+  loaded: "loaded",
+  loading: "loading",
+  sleeping: "sleeping",
+  unloaded: "not loaded",
+  failed: "not loaded",
+};
+
+/**
+ * The session-start line: ONE notify, naming where pi's model lives.
+ *
+ * One call, because pi gives every extension one status line: `showStatus`
+ * rewrites the tail pair of the transcript while it is still the last thing
+ * there, so a second info notify — from this extension, from another one, or
+ * from pi's own statuses — erases the first. Whatever the startup has to say
+ * therefore has to fit in one string.
+ *
+ * What it says: pi's own header already names the current model, so the line
+ * adds the one fact pi cannot know — whether that model is resident on the slot
+ * that serves it, in which state. Addresses, other resident models, server kind
+ * and build stay in /llama-model.
+ *
+ * Silent: pi on a model this extension does not serve (nothing local to
+ * report), and a slot that does not answer while another serves pi's model — a
+ * down slot is not news then, only its unreachability is when pi cannot be
+ * served at all, which is the `no local server reachable` case.
+ */
+async function startupLine(
   serverInfo: ServerInfo[],
   ctx: ExtensionContext,
   pi: ExtensionAPI,
 ): Promise<void> {
   const current = ctx.model;
-  const currentProvider = (current as any)?.provider ?? "";
+  const provider = (current as any)?.provider ?? "";
   const currentId = current?.id ?? "";
-  const llamaCurrent = !!currentId && PROVIDER_IDS.includes(currentProvider);
+  if (!currentId || !PROVIDER_IDS.includes(provider)) return;
 
-  const own = llamaCurrent ? serverInfo.find((s) => s.server.id === currentProvider) : undefined;
-  for (const { server, ready } of serverInfo) {
-    if (!ready) ctx.ui.notify(`${EXT_LABEL}: ${server.name} not available`, "info");
+  const own = serverInfo.find((s) => s.server.id === provider);
+  const reachable = serverInfo.filter((s) => s.ready && s.mode);
+
+  if (reachable.length === 0) {
+    ctx.ui.notify(`${EXT_LABEL}: no local server reachable`, "info");
+    return;
   }
 
-  const ownInspector = own?.ready && own.mode
-    ? new ModelInspector(own.server, { data: own.models, mode: own.mode })
-    : undefined;
-  const candidates: LoadedCandidate[] = [];
-
-  for (const { server, ready, models, mode } of serverInfo) {
-    if (!ready || !mode || models.length === 0) continue;
-    const inspector = server.id === currentProvider && ownInspector
-      ? ownInspector
-      : new ModelInspector(server, { data: models, mode });
-    const loaded = await inspector.loadedModels().catch(() => []);
-
-    for (const m of loaded) {
-      const isCurrent = server.id === currentProvider && matchModel(m, currentId);
-      ctx.ui.notify(
-        `${EXT_LABEL}: ${m.name} ${m.status} on ${server.name}${isCurrent ? " — current model" : ""}`,
-        "info",
-      );
-      if (!isCurrent) candidates.push({ server, ...m });
-    }
+  // The slot that serves pi's model is the one that does not answer: that model
+  // is unusable wherever it is registered, so a loaded model on a slot that
+  // does answer is a rescue. This is the only session-start switch — while
+  // every slot answers, pi's model choice is left alone even when its model is
+  // not resident anywhere.
+  if (!own?.ready || !own.mode) {
+    await startupRescue(pi, ctx, serverInfo);
+    return;
   }
 
-  // A non-llama current model is the user's choice: announce, never offer
-  if (!llamaCurrent) return;
-
-  // Current model loaded where it belongs → nothing to offer
-  if (ownInspector) {
-    if ((await ownInspector.loadedModels().catch(() => [])).some((m) => matchModel(m, currentId))) return;
-    if ((await ownInspector.status(currentId).catch(() => "unknown")) === "loading") return;
-  }
-
-  // Nothing loaded anywhere → no conflict to resolve
-  if (candidates.length === 0) return;
-  const reason = own && !own.ready
-    ? `current model ${currentId} is on ${own.server.name}, which is not available`
-    : `current model ${currentId} is not loaded${own ? ` on ${own.server.name}` : ""}`;
-  await autoSwitchToLoaded(pi, ctx, candidates, { provider: currentProvider, id: currentId }, reason);
+  const state = await new ModelInspector(own.server, { data: own.models, mode: own.mode })
+    .status(currentId)
+    .catch(() => "unknown");
+  const word = STARTUP_STATE_WORD[state] ?? "state unknown";
+  ctx.ui.notify(`${EXT_LABEL}: ${currentId} ${word} on ${shortName(own.server)}`, "info");
 }
 
 /**
- * Session-start switch: switch to a loaded model and report it — no dialog.
- * Confirming a state the user has just watched being announced, with one
- * obviously better answer (the current model works nowhere else), is a prompt
- * for its own sake.
+ * Rescue switch for the case `startupLine` cannot serve pi: pi's own slot does
+ * not answer, so any loaded model on a slot that does is the way to answer at
+ * all. No dialog — confirming a state the user has just watched being probed,
+ * with one obviously better answer, is a prompt for its own sake. Headless does
+ * nothing: `ctx.ui.notify` is a no-op there, and changing the model of a run
+ * nobody is watching is worse than leaving it alone.
  *
- * Candidate ranking is deterministic and the notification states what was
- * picked: a model on the current model's own server first (switching inside
- * one server changes less than switching servers), otherwise probe order —
- * server order as configured, then that server's own model-list order.
+ * The pick is deterministic — probe order: server order as configured, then
+ * that server's own model-list order — and the outcome is reported inside the
+ * startup line itself, never as a second notify.
  *
- * Headless does nothing: `ctx.ui.notify` is a no-op there, and changing the
- * model of a run nobody is watching is worse than leaving it alone.
- *
- * Server state is re-probed before the switch: a load may have finished
- * (minutes for big models), a model may have unloaded, or a down server may
- * have come back since the announce.
+ * Server state is re-probed before the switch: the candidate's loaded state has
+ * to be read (the gather only fetched /models), a load may have finished on pi's
+ * own slot meanwhile, or the candidate may have unloaded.
  */
-async function autoSwitchToLoaded(
+async function startupRescue(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
-  candidates: LoadedCandidate[],
-  current: { provider: string; id: string },
-  reason: string,
+  serverInfo: ServerInfo[],
 ): Promise<void> {
-  if (!ctx.hasUI) return;
+  const currentProvider = (ctx.model as any)?.provider ?? "";
+  const currentId = (ctx.model as any)?.id ?? "";
+  const own = serverInfo.find((s) => s.server.id === currentProvider);
+  const ownLabel = own ? shortName(own.server) : currentProvider;
+  if (!ctx.hasUI) return; // headless: nothing to report, and no watcher to switch for
 
-  const target = candidates.find((c) => c.server.id === current.provider) ?? candidates[0];
-  if (!target) return;
-
-  // Race guard: re-probe every server (loads, unloads and reconnects happen
-  // while the announce and the probes run).
+  // Re-probe, then read the loaded set of each slot that answers.
   const fresh = await gatherServers();
-  const freshOwn = fresh.find((s) => s.server.id === current.provider);
+  const freshOwn = fresh.find((s) => s.server.id === currentProvider);
   if (freshOwn?.ready && freshOwn.mode) {
-    const ownLoaded = await new ModelInspector(freshOwn.server, {
+    // pi's own slot is back — report it like any other startup, no switch.
+    const state = await new ModelInspector(freshOwn.server, {
       data: freshOwn.models,
       mode: freshOwn.mode,
-    }).loadedModels().catch(() => []);
-    if (ownLoaded.some((m) => matchModel(m, current.id))) {
-      ctx.ui.notify(`${EXT_LABEL}: ${current.id} loaded in the meantime — kept current model`, "info");
-      return;
+    }).status(currentId).catch(() => "unknown");
+    const word = STARTUP_STATE_WORD[state] ?? "state unknown";
+    ctx.ui.notify(`${EXT_LABEL}: ${currentId} ${word} on ${shortName(freshOwn.server)}`, "info");
+    return;
+  }
+
+  const reachable = fresh.filter((s) => s.ready && s.mode);
+  let target: { server: ServerInfo; name: string; aliases?: string[]; id: string } | undefined;
+  for (const s of reachable) {
+    const loaded = await new ModelInspector(s.server, { data: s.models, mode: s.mode! })
+      .loadedModels()
+      .catch(() => []);
+    // Any loaded model answers — including the same alias on another slot,
+    // which is the best case: pi keeps its model and changes server.
+    const m = loaded[0];
+    if (m) {
+      target = { server: s, ...m };
+      break;
     }
   }
-  const freshServer = fresh.find((s) => s.server.id === target.server.id);
-  if (!freshServer?.ready || !freshServer.mode) {
-    ctx.ui.notify(`${target.server.name} unreachable — kept current model`, "warning");
+
+  if (!target) {
+    ctx.ui.notify(`${EXT_LABEL}: ${ownLabel} not reachable`, "info");
     return;
   }
-  const freshLoaded = await new ModelInspector(freshServer.server, {
-    data: freshServer.models,
-    mode: freshServer.mode,
-  }).loadedModels().catch(() => []);
-  const freshTarget = freshLoaded.find((m) => m.id === target.id);
-  if (!freshTarget) {
-    ctx.ui.notify(`${EXT_LABEL}: ${target.name} no longer loaded — kept current model`, "warning");
-    return;
-  }
-  const ok = await switchPiModel(pi, ctx, freshServer.server, freshTarget, freshServer.models);
+  const ok = await switchPiModel(pi, ctx, target.server.server, target, target.server.models);
   if (ok) {
-    const label = freshTarget.aliases?.[0] || freshTarget.id;
+    const label = target.aliases?.[0] || target.id;
     ctx.ui.notify(
-      `${EXT_LABEL}: switched to ${label} on ${freshServer.server.name} — ${reason}`,
+      `${EXT_LABEL}: ${ownLabel} not reachable — switched to ${label} on ${shortName(target.server.server)}`,
       "info",
     );
+  } else {
+    // switchPiModel already reported why; say what remains true.
+    ctx.ui.notify(`${EXT_LABEL}: ${ownLabel} not reachable — kept current model`, "info");
   }
 }
 
@@ -979,13 +980,13 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
       // server added, removed, or moved needs no /reload
       reconcileProviders(pi, registeredProviders);
       // One /models fetch per server, shared by the provider refresh and the
-      // loaded-model notice
+      // startup line
       const serverInfo = await gatherServers();
       stashCatalogs(serverInfo);
       await ctx.modelRegistry
         .refresh({ providers: serverInfo.map((s) => s.server.id) })
         .catch(() => {});
-      await announceLoadedModels(serverInfo, ctx, pi);
+      await startupLine(serverInfo, ctx, pi);
       // Offline guard: pi's offline mode (PI_OFFLINE=1 / --offline) skips the
       // network model discovery, so a reachable server with models still
       // yields an empty registry — say so instead of a silently missing list.
