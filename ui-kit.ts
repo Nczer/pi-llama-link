@@ -493,7 +493,10 @@ function frame(theme: Theme, spec: OverlaySpec, width: number, termRows: number,
       out.push(row(""));
       continue;
     }
-    for (const piece of wrapToWidth(line, cw)) out.push(row(piece));
+    // Only a line wider than the box is wrapped: wrapping folds at spaces and
+    // drops leading whitespace, which would flatten a centre-padded grid (or
+    // any pre-indented raw block) against the left border.
+    for (const piece of visibleWidth(line) > cw ? wrapToWidth(line, cw) : [line]) out.push(row(piece));
   }
   out.push(...foot);
   return out;
