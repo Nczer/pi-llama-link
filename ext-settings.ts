@@ -37,11 +37,23 @@ export function agentDir(): string {
 
 export const SETTINGS_PATH = path.join(agentDir(), "settings-ext.json");
 
-/** Write via temp file + rename so a crash can't leave a half-written JSON. */
+/** Sequence for temp names, so two writers never share a temp file. */
+let atomicSeq = 0;
+
+/** Write via temp file + rename so a crash can't leave a half-written JSON.
+ *  The temp name carries pid + sequence — concurrent callers (or a retry after
+ *  a failure) would otherwise rename over each other's half-written temp. */
 export function atomicWrite(p: string, content: string): void {
-  const tmp = `${p}.tmp`;
-  fs.writeFileSync(tmp, content);
-  fs.renameSync(tmp, p);
+  const tmp = `${p}.${process.pid}.${++atomicSeq}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(tmp, content);
+    fs.renameSync(tmp, p);
+  } catch (err) {
+    // A failed write leaves no temp litter beside the settings file
+    try { fs.unlinkSync(tmp); } catch { /* nothing to clean up */ }
+    throw err;
+  }
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -89,8 +101,7 @@ function readWhole(filePath: string): Record<string, unknown> {
 
 function writeWhole(filePath: string, file: Record<string, unknown>): void {
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(file, null, 2) + "\n");
+    atomicWrite(filePath, JSON.stringify(file, null, 2) + "\n");
   } catch {
     /* write failure: the in-memory values still apply */
   }
