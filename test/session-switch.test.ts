@@ -202,6 +202,16 @@ describe("session-start line", () => {
     );
   });
 
+  it("the rescue reports the switch once — not the switch and the rescue", async () => {
+    const live = await fakeRouter({ m2: "loaded" });
+    useSettings(DEAD, live);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual(["local-2/m2"]);
+    expect(r.notices).toEqual([
+      `info: llama-link: Local 1 not reachable — switched to m2 on Local 2`,
+    ]);
+  });
+
   it("re-probes: a slot that came back is reported, not switched away from", async () => {
     // Dead for the session-start gather, back up for the rescue's re-probe.
     const flaky = await fakeRouter({ m1: "loaded" }, 1);
@@ -331,5 +341,21 @@ describe("provider registration per extension instance", () => {
     const inst = instance();
     await startSession(inst);
     expect(inst.registered).toEqual(["local-1", "local-2"]);
+  });
+});
+
+describe("settings edits land without /reload", () => {
+  it("session_start re-reads settings-ext.json on its own", async () => {
+    const dead = await fakeRouter({ m1: "loaded" });
+    useSettings(dead, null);
+    // Warm the settings cache the way any earlier command or session would have,
+    // then edit the file behind it: the cache has to notice the file changed.
+    server.resolveServers();
+    const live = await fakeRouter({ m2: "loaded" });
+    writeFileSync(join(agentDir, "settings-ext.json"), JSON.stringify({
+      "llama-link": { serverUrl: live, secondaryUrl: null },
+    }));
+    const r = await run({ provider: "local-1", id: "m2" });
+    expect(r.notices).toEqual([`info: llama-link: m2 loaded on Local 1`]);
   });
 });

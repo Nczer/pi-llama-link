@@ -60,6 +60,7 @@ import {
   PROVIDER_IDS,
   rpc,
   clearCaches,
+  resetKindCache,
   detectMode,
   resolveServers,
   gatherServers,
@@ -160,6 +161,7 @@ async function switchPiModel(
   server: ServerConfig,
   m: { id: string; aliases?: string[] },
   allModels: ModelsDataProperty[],
+  silent = false,
 ): Promise<boolean> {
   const current = ctx.model;
   if (current && (current as any).provider === server.id && matchModel(m, current.id)) {
@@ -182,7 +184,9 @@ async function switchPiModel(
     ctx.ui.notify(`Could not switch: no API key configured for ${server.id}`, "error");
     return false;
   }
-  ctx.ui.notify(`Current model → ${apiId}`, "info");
+  // silent: the caller names the switch it made (the startup rescue reports the
+  // dead model and the new one in one line) — two notices for one switch is noise
+  if (!silent) ctx.ui.notify(`Current model → ${apiId}`, "info");
   return true;
 }
 
@@ -569,7 +573,7 @@ async function startupRescue(
     ctx.ui.notify(`${EXT_LABEL}: ${ownLabel} not reachable`, "info");
     return;
   }
-  const ok = await switchPiModel(pi, ctx, target.server.server, target, target.server.models);
+  const ok = await switchPiModel(pi, ctx, target.server.server, target, target.server.models, true);
   if (ok) {
     const label = target.aliases?.[0] || target.id;
     ctx.ui.notify(
@@ -781,7 +785,10 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
       const where = `${modelId} · ${at === "all" ? "all levels" : at}`;
       const prov = keyProvenance(override, entry.tuning, defaults, at, key);
       // What this key falls back to when the layer being edited has nothing
-      const beneath = keyProvenance(override, entry.tuning, defaults, "all", key);
+      // What this key falls back to when the layer being edited has nothing —
+      // strictly below it: a hand-written models.json override sits above every
+      // tuning layer, and editing "all levels" would otherwise quote itself.
+      const beneath = keyProvenance(undefined, at === "all" ? undefined : entry.tuning, defaults, "all", key);
       const beneathText = isOverride(beneath.source)
         ? `the models.json override (${num(beneath.value!)})`
         : beneath.source === "global" ? `all levels ${num(beneath.value!)}`
@@ -976,8 +983,13 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event: any, ctx: ExtensionContext) => {
     try {
-      // Settings may have changed since load — (re)register providers so a
-      // server added, removed, or moved needs no /reload
+      // Settings may have changed since load — (re)register providers so a server
+      // added, removed, or moved needs no /reload (loadSettings notices a changed
+      // file by itself). jiti keeps this module across sessions: re-probe the
+      // backend kinds (a different stack may answer the same URL), and the new
+      // session's status slot starts empty while the dedup string is module state.
+      resetKindCache();
+      lastLlamaStatus = undefined;
       reconcileProviders(pi, registeredProviders);
       // One /models fetch per server, shared by the provider refresh and the
       // startup line
@@ -1033,10 +1045,22 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
       ]);
       const rows: BuildRow[] = servers.map((s, i) => {
         const b = builds[i];
-        return { name: s.name, kind: kinds[i].kind, build: b.build, why: b.build === null ? b.why : undefined };
+        // An unreachable slot answers nothing: report no kind rather than the
+        // llama.cpp detectServer() falls back to (status.ts refuses that guess)
+        return {
+          name: s.name,
+          kind: kinds[i].reachable ? kinds[i].kind : undefined,
+          build: b.build,
+          why: b.build === null ? b.why : undefined,
+        };
       });
       if (!ctx.hasUI) {
-        ctx.ui.notify(rows.map((r) => `${r.name} ${kindLabel(r.kind)} ${formatBuild(r)}`).join("  \u00b7  "), "info");
+        ctx.ui.notify(
+          rows
+            .map((r) => `${r.name} ${r.kind ? `${kindLabel(r.kind)} ` : ""}${formatBuild(r)}`)
+            .join("  \u00b7  "),
+          "info",
+        );
         return;
       }
       await showVersions(ctx, rows);
@@ -1053,6 +1077,10 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
   // ── Event Handlers ──────────────────────────────────────────────────
 
   pi.on("before_provider_request", (event, ctx) => {
+    // Any new request ends the previous request's load watch: a cloud request
+    // must not run under a llama status line left by a request that never got a
+    // response (abort, connection reset).
+    stopInflightWatch();
     // Fresh prefill state for every request (own or not) — a cloud request
     // must never inherit a previous request's state.
     startPrefillWatch(prefillGlue, ctx);
@@ -1099,6 +1127,8 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
   });
 
   pi.on("agent_settled", () => {
+    // Turn over: nothing to watch any more, even if no response ever came back
+    stopInflightWatch();
     settlePrefill();
   });
 
