@@ -68,12 +68,6 @@ export function formatBytes(bytes: number | undefined): string {
 
 export function formatMetrics(m: MetricsData): string[] {
   const parts: string[] = [];
-  if (m.kv_cache_usage_ratio !== null) {
-    parts.push(`KV Cache: ${(m.kv_cache_usage_ratio * 100).toFixed(1)}%`);
-  }
-  if (m.kv_cache_tokens !== null) {
-    parts.push(`${m.kv_cache_tokens.toLocaleString()} cached`);
-  }
   if (m.predicted_tokens_per_second !== null) {
     parts.push(`Gen: ${m.predicted_tokens_per_second.toFixed(1)} tok/s`);
   }
@@ -281,7 +275,8 @@ export function statusSpec(theme: Theme, r: StatusReport): OverlaySpec {
 /** One server's row in `/llama-version`: what answers this endpoint, and what it says it is built from. */
 export interface BuildRow {
   name: string;
-  kind: ServerKind;
+  /** Absent when nothing answers: a dead slot's backend is unknown, not llama.cpp. */
+  kind?: ServerKind;
   build: string | null;
   /** Why there is no build: answers but reports none, or nothing is listening. */
   why?: "no-build-info" | "unreachable";
@@ -314,7 +309,9 @@ export function versionSpec(theme: Theme, rows: BuildRow[]): OverlaySpec {
     body: rows.map((r) =>
       section(
         r.name,
-        raw(() => [`  ${theme.fg("dim", kindLabel(r.kind))} \u00b7 ${theme.fg(r.build ? "text" : "error", formatBuild(r))}`]),
+        raw(() => [
+          `  ${r.kind ? `${theme.fg("dim", kindLabel(r.kind))} \u00b7 ` : ""}${theme.fg(r.build ? "text" : "error", formatBuild(r))}`,
+        ]),
       ),
     ),
     caveat: "what each server reports about itself \u2014 not a binary on PATH",

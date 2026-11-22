@@ -54,20 +54,16 @@ describe("formatMetrics", () => {
   it("only renders non-null values, queue only when > 0", () => {
     expect(
       formatMetrics({
-        kv_cache_usage_ratio: 0.42,
-        kv_cache_tokens: 1234,
         prompt_tokens_per_second: 1500.5,
         predicted_tokens_per_second: 42.5,
         requests_processing: 2,
         requests_deferred: 0,
       }),
-    ).toEqual(["KV Cache: 42.0%", "1,234 cached", "Gen: 42.5 tok/s", "Prefill: 1500.5 tok/s", "2 processing"]);
+    ).toEqual(["Gen: 42.5 tok/s", "Prefill: 1500.5 tok/s", "2 processing"]);
   });
   it("all null → empty", () => {
     expect(
       formatMetrics({
-        kv_cache_usage_ratio: null,
-        kv_cache_tokens: null,
         prompt_tokens_per_second: null,
         predicted_tokens_per_second: null,
         requests_processing: null,
@@ -312,6 +308,14 @@ describe("versionSpec", () => {
     { name: "Local 2 (127.0.0.1:8080)", kind: "strata", build: "Strata 0.1.49.2" },
     { name: "Local 3 (127.0.0.1:8090)", kind: "llama-cpp", build: null, why: "unreachable" },
   ];
+
+  it("a dead slot reports no stack: nothing answered to be asked", () => {
+    const out = renderOverlay(mark, versionSpec(mark, [{ name: "Local 3 (127.0.0.1:8090)", build: null, why: "unreachable" }]), 100, 0).join("\n");
+    expect(out).toContain("error:not answering");
+    // detectServer() falls back to llama-cpp when nothing answers; the status
+    // title refuses that guess and so does this row.
+    expect(out).not.toContain("llama.cpp");
+  });
 
   it("the words: the build, or why there is none", () => {
     expect(formatBuild(rows[0])).toBe("b11717-848bbda90");
