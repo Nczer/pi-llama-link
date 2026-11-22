@@ -190,6 +190,18 @@ describe("parseEffortTemplate — template-derived level sets (live template sha
       expect(e.offToken).toBe("none");
     });
 
+  it("a second off-token in the vocabulary stays out of the level list",
+    () => {
+      const ct = [
+        '{%- if reasoning_effort == "none" -%}off{%- elif reasoning_effort == "off" -%}off',
+        '{%- elif reasoning_effort == "medium" -%}mid{%- elif reasoning_effort == "low" -%}lo{%- endif -%}',
+      ].join("\n");
+      const e = parseEffortTemplate(ct);
+      expect(e.offToken).toBe("none");
+      // 'off' means the same thing — a tier named after it is not a level
+      expect(e.levels).toEqual(["medium", "low"]);
+    });
+
   it("gpt-oss: interpolated free-form with default → generic (levels undefined)",
     () => {
       const ct = [

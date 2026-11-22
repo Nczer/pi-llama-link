@@ -148,7 +148,7 @@ export function parseEffortTemplate(ct: string): EffortStyle {
   if (lit && lit.compared.length > 0) {
     const all = [...new Set([...lit.compared, ...lit.defaults])];
     offToken = all.find((v) => OFF_TOKENS.has(v));
-    const scoped = all.filter((v) => v !== offToken && EFFORT_VOCABULARY.has(v));
+    const scoped = all.filter((v) => !OFF_TOKENS.has(v) && EFFORT_VOCABULARY.has(v));
     if (offToken || scoped.length > 0) levels = scoped; // [] = only off is expressible
   }
 
