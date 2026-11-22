@@ -45,6 +45,10 @@ export interface ServerConfig {
 export interface ServerInfo {
   server: ServerConfig;
   ready: boolean;
+  /** The slot answered and refused the key (401/403). Something is listening and
+   *  `/health` usually answers it, so this is a credential to fix, not a server to
+   *  start — which is why it is kept apart from a plain `ready: false`. */
+  needsKey?: boolean;
   models: ModelsDataProperty[];
   mode?: ServerMode;
 }
@@ -345,6 +349,17 @@ export function extractError(payload: unknown, fallback: string): string {
   return typeof error?.message === "string" && error.message ? error.message : fallback;
 }
 
+/**
+ * True for an rpc error the server refused on auth grounds (401/403). An HTTP
+ * answer is itself proof of life, so a refusal is a different user problem from
+ * nothing listening: `hasStoredCredential` then says whether a key is configured
+ * at all or the configured one is simply wrong.
+ */
+export function isAuthError(err: unknown): boolean {
+  const status = (err as { httpStatus?: unknown } | null | undefined)?.httpStatus;
+  return status === 401 || status === 403;
+}
+
 export async function rpc<T>(server: ServerConfig, endpoint: string, body?: Record<string, unknown>, timeoutMs = RPC_TIMEOUT): Promise<T> {
   const url = `${server.url}${endpoint}`;
   const apiKey = resolveApiKey(server.id);
@@ -370,7 +385,15 @@ export async function rpc<T>(server: ServerConfig, endpoint: string, body?: Reco
   let payload: unknown;
   try { payload = JSON.parse(text); } catch { payload = undefined; }
 
-  if (!res.ok) throw new Error(extractError(payload, `HTTP ${res.status}: ${res.statusText}`));
+  if (!res.ok) {
+    // Carry the status code: a refusal (isAuthError) means the server is up and
+    // rejected the credential, which every caller must not report as unreachable.
+    const err: Error & { httpStatus?: number } = new Error(
+      extractError(payload, `HTTP ${res.status}: ${res.statusText}`),
+    );
+    err.httpStatus = res.status;
+    throw err;
+  }
 
   if (payload === undefined) throw new Error(`Invalid JSON from ${endpoint}`);
   return payload as T;
@@ -1035,13 +1058,16 @@ export async function gatherServers(): Promise<ServerInfo[]> {
     let models: ModelsDataProperty[] = [];
     let mode: ServerMode | undefined;
     let ready = false;
+    let needsKey = false;
     try {
       const res = await rpc<ModelsResponse>(server, "/models");
       models = res.data || [];
       mode = detectMode(res);
       ready = true;
-    } catch {}
-    return { server, ready, models, mode };
+    } catch (err) {
+      needsKey = isAuthError(err);
+    }
+    return { server, ready, needsKey, models, mode };
   }));
 
   return serverInfo;

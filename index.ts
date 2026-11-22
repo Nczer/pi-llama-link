@@ -78,6 +78,8 @@ import {
   ModelInspector,
   matchModel,
   shortName,
+  isAuthError,
+  hasStoredCredential,
   isAutoExposedCacheEntry,
   type ServerInfo,
   type ServerMode,
@@ -104,6 +106,41 @@ function setLlamaStatus(ctx: ExtensionContext, value: string | undefined): void 
   if (value === lastLlamaStatus) return;
   lastLlamaStatus = value;
   try { ctx.ui.setStatus("llama", value); } catch { /* stale context */ }
+}
+
+// Slots already warned about this session: a refused key never fixes itself, so
+// repeating the notice on every probe would be noise. Cleared at session_start —
+// jiti keeps this module between sessions.
+const warnedKeys = new Set<string>();
+
+/** Why a slot is unusable, in the words that name the remedy: a refusal (the
+ *  server answered and rejected the credential) is a key to fix, a non-answer a
+ *  server to start. The address goes with the name — this line is what the user
+ *  diagnoses from. */
+function downWhy(server: ServerConfig, needsKey: boolean): string {
+  return needsKey
+    ? `${server.name} refuses its API key (auth.json "${server.id}")`
+    : `${server.name} unreachable`;
+}
+
+/**
+ * Warn about slots that answer but reject the key, once each per session.
+ *
+ * Without this the whole extension reports them as offline, which sends the user
+ * looking for a server that is already running: `/health` is open on a
+ * key-enforcing server, so only the authenticated endpoints say 401.
+ */
+function warnRefusedKeys(serverInfo: ServerInfo[], ctx: ExtensionContext): void {
+  for (const s of serverInfo) {
+    if (!s.needsKey || warnedKeys.has(s.server.id)) continue;
+    warnedKeys.add(s.server.id);
+    ctx.ui.notify(
+      hasStoredCredential(s.server.id)
+        ? `${EXT_LABEL}: ${s.server.name} refuses the key stored for it — replace it in auth.json`
+        : `${EXT_LABEL}: ${s.server.name} requires an API key — add one under "${s.server.id}" to auth.json`,
+      "warning",
+    );
+  }
 }
 
 // Status for a load this extension started (/llama-load): server.ts reports raw
@@ -256,8 +293,8 @@ async function unloadModel(ctx: ExtensionCommandContext): Promise<void> {
   let modelsRes: ModelsResponse;
   try {
     modelsRes = await rpc<ModelsResponse>(server, "/models");
-  } catch {
-    ctx.ui.notify(`${server.name} unreachable`, "error");
+  } catch (err) {
+    ctx.ui.notify(downWhy(server, isAuthError(err)), "error");
     return;
   }
   const mode = detectMode(modelsRes);
@@ -312,7 +349,7 @@ async function pickLoadServer(
 
   if (reachable.length === 0) {
     ctx.ui.notify(
-      preferred ? `${preferred.server.name} unreachable` : "no configured server reachable",
+      preferred ? downWhy(preferred.server, !!preferred.needsKey) : "no configured server reachable",
       "error",
     );
     return undefined;
@@ -321,7 +358,7 @@ async function pickLoadServer(
 
   if (reachable.length === 1) {
     if (preferred) {
-      ctx.ui.notify(`${preferred.server.name} unreachable — using ${reachable[0].server.name}`, "warning");
+      ctx.ui.notify(`${downWhy(preferred.server, !!preferred.needsKey)} — using ${reachable[0].server.name}`, "warning");
     }
     return { server: reachable[0].server, info };
   }
@@ -990,11 +1027,13 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
       // session's status slot starts empty while the dedup string is module state.
       resetKindCache();
       lastLlamaStatus = undefined;
+      warnedKeys.clear();
       reconcileProviders(pi, registeredProviders);
       // One /models fetch per server, shared by the provider refresh and the
       // startup line
       const serverInfo = await gatherServers();
       stashCatalogs(serverInfo);
+      warnRefusedKeys(serverInfo, ctx);
       await ctx.modelRegistry
         .refresh({ providers: serverInfo.map((s) => s.server.id) })
         .catch(() => {});

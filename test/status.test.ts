@@ -124,6 +124,23 @@ describe("statusReport", () => {
     expect(r).toMatchObject({ servers: 2, serversDown: 1, models: 1, loaded: 1, sleeping: false, piModel: "short" });
   });
 
+  it("a slot that refuses its key is not called offline, and says what to edit", async () => {
+    const refused: ServerInfo = {
+      server: { id: "local-1", name: "Local 1 (r:1)", url: "http://r:1" },
+      ready: false,
+      needsKey: true,
+      models: [],
+    };
+    const lines = rows(await statusReport(theme, undefined, [refused]));
+    expect(lines).toEqual([
+      "Local 1 (r:1) \u25a2 no API key",
+      '  add or replace the "local-1" entry in auth.json',
+    ]);
+    // The role is a warning (fixable here), not an error (a server to go start)
+    const colored = rows(await statusReport(mark, undefined, [refused]));
+    expect(colored[0]).toBe("Local 1 (r:1) warning:\u25a2 no API key");
+  });
+
   it("sampling line goes under the active model only", async () => {
     const r = await statusReport(theme, { id: "short", provider: "local-1" } as any, [routerServer], "Sampling [off]: temp 0.80 \u00b7 top_k 40");
     const lines = rows(r);

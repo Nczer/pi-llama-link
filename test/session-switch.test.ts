@@ -359,3 +359,69 @@ describe("settings edits land without /reload", () => {
     expect(r.notices).toEqual([`info: llama-link: m2 loaded on Local 1`]);
   });
 });
+
+/** A key-enforcing server: `/health` open (llama.cpp and Strata both run it that
+ *  way), every authenticated endpoint a 401 — the state that reads as "offline"
+ *  unless the refusal is kept apart from a non-answer. */
+async function fakeKeyEnforced(): Promise<string> {
+  const s = await new Promise<http.Server>((resolve) => {
+    const srv = http.createServer((req, res) => {
+      const url = (req.url || "").split("?")[0];
+      if (url === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok", api_key: true }));
+        return;
+      }
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { type: "authentication_error", message: "missing or wrong API key" } }));
+    });
+    srv.listen(0, "127.0.0.1", () => resolve(srv));
+  });
+  servers.push(s);
+  return `http://127.0.0.1:${(s.address() as any).port}`;
+}
+
+describe("a slot that answers but refuses the key", () => {
+  it("warns at session_start and names the auth.json entry to create", async () => {
+    const refused = await fakeKeyEnforced();
+    useSettings(refused, null);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.notices).toEqual([
+      `warning: llama-link: Local 1 (${portOf(refused)}) requires an API key — add one under "local-1" to auth.json`,
+      `info: llama-link: no local server reachable`,
+    ]);
+  });
+
+  it("says `refuses the key stored for it` when a key exists but is rejected", async () => {
+    const refused = await fakeKeyEnforced();
+    useSettings(refused, null);
+    writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "local-1": { type: "api_key", key: "wrong" } }));
+    try {
+      const r = await run({ provider: "local-1", id: "m1" });
+      expect(r.notices).toContain(
+        `warning: llama-link: Local 1 (${portOf(refused)}) refuses the key stored for it — replace it in auth.json`,
+      );
+    } finally {
+      rmSync(join(agentDir, "auth.json"), { force: true });
+    }
+  });
+
+  it("warns exactly once per session — the startup gather plus the rescue's re-probe", async () => {
+    // startupLine's rescue probes every slot again: the reason must not repeat.
+    const refused = await fakeKeyEnforced();
+    useSettings(refused, null);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.notices.filter((n) => n.startsWith("warning: llama-link:"))).toHaveLength(1);
+  });
+
+  it("/llama-load reports the refusal as a key problem, not an outage", async () => {
+    const refused = await fakeKeyEnforced();
+    const live = await fakeRouter({ m1: "unloaded" });
+    useSettings(refused, live);
+    const r = await run({ provider: "local-1", id: "m1" }, ["llama-load", "m1"]);
+    expect(r.notices).toContain(
+      `warning: Local 1 (${portOf(refused)}) refuses its API key (auth.json "local-1") — using Local 2 (${portOf(live)})`,
+    );
+    expect(r.setModels).toEqual(["local-2/m1"]);
+  });
+});

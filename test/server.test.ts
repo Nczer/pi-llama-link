@@ -276,3 +276,62 @@ describe("hasStoredCredential", () => {
     expect(server.hasStoredCredential("local-1")).toBe(false);
   });
 });
+
+
+describe("auth refusals are not outages", () => {
+  const realFetch = globalThis.fetch;
+  const refused = () =>
+    new Response(JSON.stringify({ error: { type: "authentication_error", message: "missing or wrong API key" } }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  /** Point local-1 at a stubbed endpoint, run, and leave no state behind. */
+  const withStub = async <T>(fetchImpl: () => Promise<Response> | Response, fn: () => Promise<T>): Promise<T> => {
+    (globalThis as any).fetch = async () => fetchImpl();
+    process.env.LLAMA_SERVER_URL = "http://127.0.0.1:1"; // never dialed: fetch is stubbed
+    server.resetSettingsCache();
+    try {
+      return await fn();
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.LLAMA_SERVER_URL;
+      server.clearCaches();
+    }
+  };
+
+  it("rpc carries the status code, so isAuthError can read it", async () => {
+    await withStub(refused, async () => {
+      const [cfg] = server.resolveServers();
+      const err = await server.rpc(cfg, "/models").then(() => null, (e: unknown) => e);
+      expect((err as Error).message).toBe("missing or wrong API key");
+      expect((err as any).httpStatus).toBe(401);
+      expect(server.isAuthError(err)).toBe(true);
+    });
+  });
+
+  it("isAuthError is false for a non-answer and for an unrelated status", () => {
+    expect(server.isAuthError(new Error("Connection failed: fetch failed"))).toBe(false);
+    expect(server.isAuthError(undefined)).toBe(false);
+    expect(server.isAuthError({ httpStatus: 404 })).toBe(false);
+    expect(server.isAuthError({ httpStatus: 403 })).toBe(true);
+  });
+
+  it("gatherServers: a refusal is ready false, needsKey true", async () => {
+    await withStub(refused, async () => {
+      const [info] = await server.gatherServers();
+      expect(info.ready).toBe(false);
+      expect(info.needsKey).toBe(true);
+    });
+  });
+
+  it("gatherServers: nothing listening is needsKey false", async () => {
+    await withStub(() => {
+      throw new TypeError("fetch failed");
+    }, async () => {
+      const [info] = await server.gatherServers();
+      expect(info.ready).toBe(false);
+      expect(info.needsKey).toBe(false);
+    });
+  });
+});

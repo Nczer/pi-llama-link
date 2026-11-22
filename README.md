@@ -107,6 +107,15 @@ a provider refresh *consumes* the stash instead of re-fetching: **one
 - **`auth`**: `resolve` falls back to a stored Pi credential, then the
   configured key, then `local`; `check` only verifies the URL is resolvable
   (no network). An `auth.json` credential for the provider id always wins.
+- **A refused key is never called an outage**: `rpc` throws errors carrying
+  `httpStatus`, `isAuthError` reads it, and `gatherServers` marks such a slot
+  `needsKey`. The distinction is load-bearing because `/health` stays open on a
+  key-enforcing server — every other endpoint answers 401, so nothing else separates
+  "edit auth.json" from "start the server". `session_start` warns once per session
+  per refused slot (naming whether the entry is missing or the stored key was
+  rejected), `/llama-model` titles the slot `no API key` in the warning role with
+  the `auth.json` entry beneath it, and `/llama-load` says `refuses its API key`
+  where a dead slot would say `unreachable`.
 
 **Coexistence with Pi's built-in `llama.cpp` provider**: Pi ships a built-in
 extension that registers provider id `llama.cpp` (note the dot). The ids

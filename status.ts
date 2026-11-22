@@ -126,14 +126,24 @@ export async function statusReport(
     sleeping: false,
   };
 
-  for (const { server, ready, models, mode } of info) {
+  for (const { server, ready, needsKey, models, mode } of info) {
     const lines: string[] = [];
     if (!ready) {
       report.serversDown++;
-      report.blocks.push({
-        title: `${server.name} ${theme.fg("error", `${STATUS_STATE.offline.glyph} offline`)}`,
-        lines: [],
-      });
+      // A refusal is not an outage: the slot answered, it just rejected the
+      // credential. Naming the auth.json entry here is the remedy, at the place
+      // the user comes to diagnose.
+      report.blocks.push(
+        needsKey
+          ? {
+              title: `${server.name} ${theme.fg("warning", `${STATUS_STATE.offline.glyph} no API key`)}`,
+              lines: [`  ${theme.fg("dim", `add or replace the "${server.id}" entry in auth.json`)}`],
+            }
+          : {
+              title: `${server.name} ${theme.fg("error", `${STATUS_STATE.offline.glyph} offline`)}`,
+              lines: [],
+            },
+      );
       continue;
     }
 
