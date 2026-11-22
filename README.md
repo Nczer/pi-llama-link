@@ -306,7 +306,7 @@ Sections show:
 - **Model info**: name, status, context size, input modalities
 - **Metadata** (from `/v1/models`): params, vocab size, file size, training context
 - **Active generation** (from `/slots`): active/total slots, tokens decoded, remaining
-- **Metrics** (from `/metrics`, requires `--metrics` flag): KV cache %, gen/prefill tok/s, queue depth
+- **Metrics** (from `/metrics`, requires `--metrics` flag): gen/prefill tok/s, queue depth
 - **Available models**: every registered model with its state mark — the ones the catalog filter hides are listed too, which is why the headline counts in memory and listed separately
 - **Shared VRAM** (Strata servers only, from `/v1/status`): the buffer held back for other GPU programs, how much of the expert arena is mapped (slots and GiB, once while it is whole), what the card has free now
 - **Sampling** (active model only): values in effect for the current thinking level — composed from the baked tuning and any hand-written `modelOverrides` — tuned or server-default, file reads only, no API call

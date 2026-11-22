@@ -297,6 +297,23 @@ describe("loadModelAndWait (strata)", () => {
       await closeServer(srv);
     }
   });
+
+  it("gives up on a load that never reports loaded", async () => {
+    // /load answers, /models never lists the model as loaded: without a
+    // deadline the command would hang for the rest of the session.
+    const { srv, url } = await startFake("strata-stuck", {
+      "/health": (_r, res) => json(res, 200, { status: "ok", model: "m1", loaded: false }),
+      "/load": (_r, res) => json(res, 200, { status: "loaded" }),
+      "/models": (_r, res) => json(res, 200, { data: [{ id: "m1", status: { value: "unloaded" } }] }),
+    });
+    try {
+      await expect(server.loadModelAndWait(cfg("strata-stuck", url), "m1", undefined, 300)).rejects.toThrow(
+        /Timed out waiting for m1 to load/,
+      );
+    } finally {
+      await closeServer(srv);
+    }
+  });
 });
 
 // ── VRAM sharing (GET /v1/status, POST /v1/vram) ───────────────────────

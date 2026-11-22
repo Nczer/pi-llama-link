@@ -91,9 +91,9 @@ describe("parsePrometheusMetrics", () => {
   ].join("\n");
 
   it("maps llamacpp:* gauges, skips comments/unknown lines", () => {
+    // The kv_cache lines stay in the sample as a guard: llama.cpp removed those
+    // metrics in 797f2ac06 (#13660), so nothing may map or render them again.
     expect(server.parsePrometheusMetrics(sample)).toEqual({
-      kv_cache_usage_ratio: 0.42,
-      kv_cache_tokens: 1234,
       prompt_tokens_per_second: 1500.5,
       predicted_tokens_per_second: 42.5,
       requests_processing: 2,
@@ -103,7 +103,7 @@ describe("parsePrometheusMetrics", () => {
 
   it("empty text → all null", () => {
     const m = server.parsePrometheusMetrics("");
-    expect(m.kv_cache_usage_ratio).toBeNull();
+    expect(m.prompt_tokens_per_second).toBeNull();
     expect(m.requests_processing).toBeNull();
   });
 });
@@ -116,8 +116,18 @@ describe("resolveContextSize", () => {
     );
     expect(server.resolveContextSize(m({ status: { value: "loaded", args: ["-c", "8192"] } }))).toBe(8192);
   });
+  it("router args: the --flag=value spelling", () => {
+    expect(server.resolveContextSize(m({ status: { value: "loaded", args: ["--ctx-size=65536"] } }))).toBe(65536);
+  });
   it("flag without a value is unknown, not a guess", () => {
     expect(server.resolveContextSize(m({ status: { value: "loaded", args: ["--fit-ctx"] } }))).toBeNull();
+  });
+  it("a zero in the args is not a context size", () => {
+    // A 0 here became the model's contextWindow and pi sized the session around it
+    expect(
+      server.resolveContextSize(m({ status: { value: "loaded", args: ["-c", "0"] }, meta: { n_ctx_train: 128000 } })),
+    ).toBe(128000);
+    expect(server.resolveContextSize(m({ status: { value: "loaded", args: ["-c", "0"] } }))).toBeNull();
   });
   it("single-mode meta.n_ctx, then n_ctx_train, otherwise null", () => {
     expect(server.resolveContextSize(m({ meta: { n_ctx: 4096, n_ctx_train: 128000 } }))).toBe(4096);
@@ -195,6 +205,9 @@ describe("matchModel", () => {
 
 describe("resolveServers", () => {
   it("no settings file → single local server at the default url", () => {
+    // Independent of test order: this asserts the no-file case, so start there.
+    rmSync(join(agentDir, "settings-ext.json"), { force: true });
+    server.resetSettingsCache();
     const servers = server.resolveServers();
     expect(servers).toHaveLength(1);
     expect(servers[0].id).toBe("local-1");
@@ -218,6 +231,14 @@ describe("resolveServers", () => {
     expect(servers[0].name).toBe("Local 1 (override:1234)");
     delete process.env.LLAMA_SERVER_URL;
   });
+
+  it("an edit to settings-ext.json is picked up with no cache reset", () => {
+    // The cache re-reads when the file changes (mtime + size), so moving a slot in
+    // settings needs no /reload — and a command run later in the SAME session sees
+    // it, not only the next session_start.
+    writeFileSync(join(agentDir, "settings-ext.json"), JSON.stringify({ "llama-link": { serverUrl: "http://moved:1" } }));
+    expect(server.resolveServers()[0].url).toBe("http://moved:1");
+  });
 });
 
 describe("resolveApiKey", () => {
@@ -228,11 +249,13 @@ describe("resolveApiKey", () => {
     expect(server.resolveApiKey("local-1")).toBe(server.API_KEY_PLACEHOLDER);
   });
 
-  it("server-specific key wins, then any known provider key", () => {
-    // auth.json (written above) has local-1 only: local-2 falls back to it
-    expect(server.resolveApiKey("local-2")).toBe("k-cpp");
+  it("only the server's own key — a sibling slot's key is never borrowed", () => {
+    // auth.json (written above) has local-1 only: local-2 gets no key, which is
+    // what makes pi report "no API key configured" instead of a 401 from the
+    // other server. Mirrors hasStoredCredential's exact-id lookup.
+    expect(server.resolveApiKey("local-2")).toBe(server.API_KEY_PLACEHOLDER);
     writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "local-1": { key: "k-srv" } }));
-    server.clearCaches(); // both ids above are cached from this session's first read
+    server.clearCaches(); // local-1 is cached from this session's first read
     expect(server.resolveApiKey("local-1")).toBe("k-srv");
   });
 });

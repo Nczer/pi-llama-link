@@ -10,9 +10,9 @@
  * No pi runtime dependency (type-only imports), so the pure parts
  * (parsing, resolution, mode detection) are testable directly.
  */
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { loadExtSettings, agentDir } from "./ext-settings";
+import { loadExtSettings, agentDir, SETTINGS_PATH } from "./ext-settings";
 
 // ── Constants ───────────────────────────────────────────────────────────
 
@@ -29,6 +29,10 @@ const kindCache = new Map<string, ServerKindInfo>();
 const RPC_TIMEOUT = 2000; // 2s timeout for all server requests
 export const PROPS_TIMEOUT_MS = 120_000; // 2min timeout for /props (model loading can be slow)
 export const STRATA_LOAD_TIMEOUT_MS = 600_000; // Strata POST /load blocks until the engine is ready (minutes, cold)
+// Ceiling for polling /models after the load call returned. A server that
+// accepts the load but never reports it loaded would otherwise hang the command
+// forever; the blocking POST itself is not counted against this.
+export const LOAD_POLL_TIMEOUT_MS = 600_000;
 
 // ── Server Configs ──────────────────────────────────────────────────────
 
@@ -150,8 +154,6 @@ export function slotTokenProgress(slot: SlotInfo): { decoded: number; remain: nu
 }
 
 export interface MetricsData {
-  kv_cache_usage_ratio: number | null;
-  kv_cache_tokens: number | null;
   prompt_tokens_per_second: number | null;
   predicted_tokens_per_second: number | null;
   requests_processing: number | null;
@@ -177,10 +179,31 @@ export interface V1ModelsResponse {
 // ── Config Resolution ───────────────────────────────────────────────────
 
 let cachedSettings: LlamaLinkSettings | undefined;
+/** What the settings file looked like when cached (undefined = never read). */
+let cachedSettingsStamp: string | undefined;
+
+/**
+ * Identity of the settings file: mtime plus size. The server list is user-editable
+ * and every command re-resolves it, so the cache has to notice an edit by itself —
+ * a stat per resolve is far cheaper than the read it saves, and watchers re-resolve
+ * on every poll.
+ */
+function settingsStamp(): string {
+  try {
+    const st = statSync(SETTINGS_PATH);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "absent"; // no file yet: defaults, and the loader materializes one
+  }
+}
 
 export function loadSettings(): LlamaLinkSettings {
-  if (cachedSettings !== undefined) return cachedSettings;
-  return (cachedSettings = loadExtSettings("llama-link", LLAMA_LINK_DEFAULTS));
+  const stamp = settingsStamp();
+  if (cachedSettings !== undefined && stamp === cachedSettingsStamp) return cachedSettings;
+  cachedSettings = loadExtSettings("llama-link", LLAMA_LINK_DEFAULTS);
+  // Stamped after the read: the loader materializes missing keys, writing the file
+  cachedSettingsStamp = settingsStamp();
+  return cachedSettings;
 }
 
 /** Drop the settings cache (e.g. after a settings patch or external edit). */
@@ -188,9 +211,15 @@ export function resetSettingsCache(): void {
   cachedSettings = undefined;
 }
 
+/** Drop the backend-kind cache: a different stack may answer the same URL. */
+export function resetKindCache(): void {
+  kindCache.clear();
+}
+
 /** Drop all module caches (settings + api keys + server kind) — used at session shutdown. */
 export function clearCaches(): void {
   cachedSettings = undefined;
+  cachedSettingsStamp = undefined;
   apiKeyCache.clear();
   kindCache.clear();
 }
@@ -270,11 +299,10 @@ function resolveApiKeyFromDisk(serverId: string): string {
   if (!existsSync(authPath)) return API_KEY_PLACEHOLDER;
   try {
     const cfg = JSON.parse(readFileSync(authPath, "utf-8"));
-    // Try server-specific key first, then any known provider key
+    // The server's own credential, exact id (hasStoredCredential does the same):
+    // borrowing a sibling slot's key would send the wrong bearer token to the
+    // second server and hide the "no API key configured" answer the user needs.
     if (cfg?.[serverId]?.key) return cfg[serverId].key;
-    for (const id of PROVIDER_IDS) {
-      if (cfg?.[id]?.key) return cfg[id].key;
-    }
     return API_KEY_PLACEHOLDER;
   } catch {
     return API_KEY_PLACEHOLDER;
@@ -388,17 +416,17 @@ export async function fetchSlots(server: ServerConfig, modelId?: string): Promis
 
 export function parsePrometheusMetrics(text: string): MetricsData {
   const metrics: MetricsData = {
-    kv_cache_usage_ratio: null,
-    kv_cache_tokens: null,
     prompt_tokens_per_second: null,
     predicted_tokens_per_second: null,
     requests_processing: null,
     requests_deferred: null,
   };
 
+  // No KV-cache entry: llama.cpp removed llamacpp:kv_cache_usage_ratio and
+  // llamacpp:kv_cache_tokens in 797f2ac06 (#13660, 2025-05-21), and Strata reports
+  // its cache share as vllm:kv_cache_usage_perc on /metrics/prometheus — neither
+  // name appears in the /metrics text read here. Do not re-add a row for them.
   const map: Record<string, keyof MetricsData> = {
-    "llamacpp:kv_cache_usage_ratio": "kv_cache_usage_ratio",
-    "llamacpp:kv_cache_tokens": "kv_cache_tokens",
     "llamacpp:prompt_tokens_seconds": "prompt_tokens_per_second",
     "llamacpp:predicted_tokens_seconds": "predicted_tokens_per_second",
     "llamacpp:requests_processing": "requests_processing",
@@ -436,7 +464,6 @@ export async function fetchMetrics(server: ServerConfig, modelId?: string): Prom
     return parsePrometheusMetrics(text);
   } catch {
     return {
-      kv_cache_usage_ratio: null, kv_cache_tokens: null,
       prompt_tokens_per_second: null, predicted_tokens_per_second: null,
       requests_processing: null, requests_deferred: null,
     };
@@ -729,6 +756,7 @@ export async function loadModelAndWait(
   server: ServerConfig,
   modelId: string,
   onStatus?: (state: LoadProgressState | undefined) => void,
+  timeoutMs = LOAD_POLL_TIMEOUT_MS,
 ): Promise<void> {
   // Accept aliases: SSE events and /models polling report the real id, so
   // resolve to it first (fall back to the given id if the server is down).
@@ -756,8 +784,12 @@ export async function loadModelAndWait(
     // Poll until loaded, with SSE events providing early hints.
     // Transient failures (503 while the server is busy, network blips) are
     // tolerated — the model keeps loading server-side, so we keep polling.
+    const deadline = Date.now() + timeoutMs;
     let transientFailures = 0;
     while (true) {
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for ${targetId} to load (${Math.round(timeoutMs / 1000)}s)`);
+      }
       let entry: ModelsDataProperty | undefined;
       try {
         const models = await rpc<ModelsResponse>(server, "/models");
@@ -969,14 +1001,19 @@ export function isAutoExposedCacheEntry(m: ModelsDataProperty): boolean {
  * context stats and auto-compaction thresholds.
  */
 export function resolveContextSize(m: ModelsDataProperty): number | null {
-  // Router mode: parse from status.args (--ctx-size, -c, -ctx, or --fit-ctx)
+  // Router mode: parse from status.args (--ctx-size, -c, -ctx, or --fit-ctx).
+  // Both spellings appear in argv (`--ctx-size 8192`, `--ctx-size=8192`), and
+  // only a positive number is a context: a `0` here would become the model's
+  // contextWindow and pi would size the session around it.
   if (m.status?.args) {
     const args = m.status.args;
     for (const flag of ["--ctx-size", "-c", "-ctx", "--fit-ctx"]) {
-      const idx = args.indexOf(flag);
-      if (idx !== -1 && args[idx + 1]) {
-        const parsed = parseInt(args[idx + 1], 10);
-        if (!isNaN(parsed)) return parsed;
+      const eq = `${flag}=`;
+      for (let i = 0; i < args.length; i++) {
+        const raw = args[i] === flag ? args[i + 1] : args[i].startsWith(eq) ? args[i].slice(eq.length) : undefined;
+        if (!raw) continue;
+        const parsed = parseInt(raw, 10);
+        if (!isNaN(parsed) && parsed > 0) return parsed;
       }
     }
   }
