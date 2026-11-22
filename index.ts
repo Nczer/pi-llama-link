@@ -228,16 +228,21 @@ async function switchPiModel(
 }
 
 /**
- * Resolve a server-side model entry by id or alias (fresh /models fetch)
- * and switch Pi's current model to it. Used for the /llama-load auto-switch.
+ * Resolve a server-side model entry by id or alias and switch Pi's current
+ * model to it. Used for the /llama-load auto-switch.
+ *
+ * `settled` is the /models answer that proved the load (see loadModelAndWait):
+ * reusing it keeps the switch from fetching a list the caller watched seconds
+ * ago. A load that errored out has none, and this then fetches as before.
  */
 async function switchToLoaded(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   server: ServerConfig,
   idOrAlias: string,
+  settled?: ModelsResponse,
 ): Promise<void> {
-  const res = await rpc<ModelsResponse>(server, "/models").catch(() => undefined);
+  const res = settled ?? (await rpc<ModelsResponse>(server, "/models").catch(() => undefined));
   const models = res?.data || [];
   const entry = models.find((m) => matchModel(m, idOrAlias));
   // A failed fetch leaves models empty, so no entry: one notice covers both.
@@ -397,8 +402,19 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
 
   if (modelArg) {
     let loaded = false;
+    let settled: ModelsResponse | undefined;
     try {
-      await loadModelAndWait(server, modelArg, (s) => setLoadProgress(ctx, s));
+      // The catalog this command already chose the server from resolves the
+      // alias: the model was just found in it, so a second fetch would be
+      // asking the same question twice.
+      const catalog = info.find((s) => s.server.id === server.id)?.models;
+      settled = await loadModelAndWait(
+        server,
+        modelArg,
+        (s) => setLoadProgress(ctx, s),
+        undefined,
+        catalog ? { data: catalog } : undefined,
+      );
       ctx.ui.notify(`Loaded ${modelArg} on ${server.name}`, "info");
       loaded = true;
     } catch (err) {
@@ -410,7 +426,7 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
         ctx.ui.notify(`Failed to load: ${msg}`, "error");
       }
     }
-    if (loaded) await switchToLoaded(pi, ctx, server, modelArg);
+    if (loaded) await switchToLoaded(pi, ctx, server, modelArg, settled);
     return;
   }
 
@@ -464,8 +480,17 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
 
   const displayName = selected.aliases?.[0] || selected.id;
   let loaded = false;
+  let settled: ModelsResponse | undefined;
   try {
-    await loadModelAndWait(server, selected.id, (s) => setLoadProgress(ctx, s));
+    // `selected` is a real id from the list just fetched for the picker;
+    // handing that list over saves loadModelAndWait's alias-resolution fetch.
+    settled = await loadModelAndWait(
+      server,
+      selected.id,
+      (s) => setLoadProgress(ctx, s),
+      undefined,
+      { data: models },
+    );
     ctx.ui.notify(`Loaded ${displayName} on ${server.name}`, "info");
     loaded = true;
   } catch (err) {
@@ -477,7 +502,7 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
       ctx.ui.notify(`Failed to load: ${msg}`, "error");
     }
   }
-  if (loaded) await switchToLoaded(pi, ctx, server, selected.id);
+  if (loaded) await switchToLoaded(pi, ctx, server, selected.id, settled);
 }
 
 // ── Session-start line ────────────────────────────────────────────────

@@ -316,6 +316,53 @@ describe("loadModelAndWait (strata)", () => {
   });
 });
 
+// ── Catalog reuse (the /models fetches a load command would make twice) ──
+
+describe("loadModelAndWait (catalog reuse)", () => {
+  it("answers with the /models response that proved the load", async () => {
+    let loadDone = false;
+    const { srv, url } = await startFake("wait-answer", {
+      "/health": (_r, res) => json(res, 200, { status: "ok" }),
+      "/models/load": (_r, res) => json(res, 200, (loadDone = true)),
+      "/models": (_r, res) =>
+        json(res, 200, { data: [{ id: "m1", status: { value: loadDone ? "loaded" : "unloaded" } }] }),
+    });
+    try {
+      const res = await server.loadModelAndWait(cfg("wait-answer", url), "m1");
+      // The switch to this model reads its entry out of this very answer, so
+      // it has to be the loaded one — not a snapshot from before /load.
+      expect(res.data.map((m) => [m.id, m.status?.value])).toEqual([["m1", "loaded"]]);
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
+  it("resolves an alias from the caller's catalog instead of re-fetching", async () => {
+    let loadDone = false;
+    const { srv, url, seen } = await startFake("wait-preload", {
+      "/health": (_r, res) => json(res, 200, { status: "ok" }),
+      "/models/load": (_r, res) => json(res, 200, (loadDone = true)),
+      "/models": (_r, res) =>
+        json(res, 200, { data: [{ id: "real-id", aliases: ["short"], status: { value: loadDone ? "loaded" : "unloaded" } }] }),
+    });
+    try {
+      const res = await server.loadModelAndWait(cfg("wait-preload", url), "short", undefined, undefined, {
+        data: [{ id: "real-id", aliases: ["short"], status: { value: "unloaded" } }],
+      });
+      const posts = seen.filter((r) => r.method === "POST");
+      expect(JSON.parse(posts[0]?.body || "")).toEqual({ model: "real-id" }); // alias resolved from the given catalog
+      // The given catalog answered the alias question, so exactly one
+      // /models GET happens: the poll that watched the load land. Without
+      // preloaded there would be two (lookup, then poll).
+      const polls = seen.filter((r) => r.url === "/models" && r.method !== "POST");
+      expect(polls.length).toBe(1);
+      expect(res.data[0]?.status?.value).toBe("loaded");
+    } finally {
+      await closeServer(srv);
+    }
+  });
+});
+
 // ── VRAM sharing (GET /v1/status, POST /v1/vram) ───────────────────────
 
 const vramFigures = {

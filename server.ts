@@ -10,9 +10,9 @@
  * No pi runtime dependency (type-only imports), so the pure parts
  * (parsing, resolution, mode detection) are testable directly.
  */
-import { readFileSync, existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
-import { loadExtSettings, agentDir, SETTINGS_PATH } from "./ext-settings";
+import { loadExtSettings, agentDir, readPiSettingsJson, SETTINGS_PATH } from "./ext-settings";
 
 // ── Constants ───────────────────────────────────────────────────────────
 
@@ -298,19 +298,25 @@ export function shortName(server: ServerConfig): string {
   return server.name.replace(/\s\([^)]*\)$/, "");
 }
 
+/**
+ * The one read of `auth.json` both lookups below share. `ttlMs = 0` is
+ * deliberate: these run per slot at startup and per command, never per frame,
+ * and an auth.json the operator just fixed has to work on the very next
+ * command — the (mtime, size) dedup is what turns the two lookups per slot
+ * into one parse, and no TTL is needed for that.
+ */
+function readAuthJson(): Record<string, unknown> | null {
+  return readPiSettingsJson(join(agentDir(), "auth.json"), 0);
+}
+
 function resolveApiKeyFromDisk(serverId: string): string {
-  const authPath = join(agentDir(), "auth.json");
-  if (!existsSync(authPath)) return API_KEY_PLACEHOLDER;
-  try {
-    const cfg = JSON.parse(readFileSync(authPath, "utf-8"));
-    // The server's own credential, exact id (hasStoredCredential does the same):
-    // borrowing a sibling slot's key would send the wrong bearer token to the
-    // second server and hide the "no API key configured" answer the user needs.
-    if (cfg?.[serverId]?.key) return cfg[serverId].key;
-    return API_KEY_PLACEHOLDER;
-  } catch {
-    return API_KEY_PLACEHOLDER;
-  }
+  const cfg = readAuthJson();
+  if (!cfg) return API_KEY_PLACEHOLDER;
+  // The server's own credential, exact id (hasStoredCredential does the same):
+  // borrowing a sibling slot's key would send the wrong bearer token to the
+  // second server and hide the "no API key configured" answer the user needs.
+  const key = (cfg[serverId] as { key?: unknown } | undefined)?.key;
+  return typeof key === "string" && key ? key : API_KEY_PLACEHOLDER;
 }
 
 export function resolveApiKey(serverId: string): string {
@@ -329,15 +335,8 @@ export function resolveApiKey(serverId: string): string {
  * when pi can resolve the key from auth.json itself.
  */
 export function hasStoredCredential(serverId: string): boolean {
-  const authPath = join(agentDir(), "auth.json");
-  if (!existsSync(authPath)) return false;
-  try {
-    const cfg = JSON.parse(readFileSync(authPath, "utf-8"));
-    const cred = cfg?.[serverId];
-    return cred?.type === "api_key" && typeof cred?.key === "string" && cred.key.length > 0;
-  } catch {
-    return false;
-  }
+  const cred = readAuthJson()?.[serverId] as { type?: unknown; key?: unknown } | undefined;
+  return cred?.type === "api_key" && typeof cred?.key === "string" && cred.key.length > 0;
 }
 
 // ── HTTP Client (per-server) ────────────────────────────────────────────
@@ -775,17 +774,28 @@ export async function watchModelEvents(
   }
 }
 
+/**
+ * Wait until `modelId` (an id or an alias) answers `loaded` on `server`.
+ *
+ * Resolves the alias first — SSE events and the poll report the real id — and
+ * answers with the `/models` response that proved the load, so the caller that
+ * switches pi onto the model finds its entry in that catalog instead of asking
+ * the server for the same list again. `preloaded` is a catalog the caller
+ * already fetched for its own purposes (the picker, the startup probe): it
+ * resolves the alias, it never decides the load.
+ */
 export async function loadModelAndWait(
   server: ServerConfig,
   modelId: string,
   onStatus?: (state: LoadProgressState | undefined) => void,
   timeoutMs = LOAD_POLL_TIMEOUT_MS,
-): Promise<void> {
+  preloaded?: ModelsResponse,
+): Promise<ModelsResponse> {
   // Accept aliases: SSE events and /models polling report the real id, so
   // resolve to it first (fall back to the given id if the server is down).
   let targetId = modelId;
   try {
-    const res = await rpc<ModelsResponse>(server, "/models");
+    const res = preloaded ?? (await rpc<ModelsResponse>(server, "/models"));
     const entry = (res.data || []).find((m) => matchModel(m, modelId));
     if (entry) targetId = entry.id;
   } catch {}
@@ -809,14 +819,15 @@ export async function loadModelAndWait(
     // tolerated — the model keeps loading server-side, so we keep polling.
     const deadline = Date.now() + timeoutMs;
     let transientFailures = 0;
+    let settled: ModelsResponse | undefined;
     while (true) {
       if (Date.now() >= deadline) {
         throw new Error(`Timed out waiting for ${targetId} to load (${Math.round(timeoutMs / 1000)}s)`);
       }
       let entry: ModelsDataProperty | undefined;
       try {
-        const models = await rpc<ModelsResponse>(server, "/models");
-        entry = models.data.find((m) => m.id === targetId);
+        settled = await rpc<ModelsResponse>(server, "/models");
+        entry = settled.data.find((m) => m.id === targetId);
       } catch {
         if (++transientFailures >= 20) {
           // ~5s of consecutive failures — server is gone, not busy
@@ -827,7 +838,7 @@ export async function loadModelAndWait(
       }
       transientFailures = 0;
 
-      if (entry?.status?.value === "loaded" || entry?.status?.value === "sleeping") return;
+      if (entry?.status?.value === "loaded" || entry?.status?.value === "sleeping") return settled;
       if (entry?.status?.value === "unloaded" && entry?.status?.failed) {
         throw new Error(
           entry.status.exit_code !== undefined
