@@ -35,6 +35,12 @@ export interface ModelMetadataEntry {
   effortOff?: boolean;
   /** Off-token in the template's effort vocabulary (none/off/no_think). */
   effortOffToken?: string;
+  /**
+   * Effort variable names the template actually reads (e.g. ["thinking_effort"]).
+   * The /props caps cannot tell the names apart, so without this a
+   * thinking_effort model would be sent the two standard names next session.
+   */
+  effortVarNames?: string[];
   contextWindow?: number;
   /**
    * Sampling the server applies when a request does not override it
@@ -63,6 +69,12 @@ let metadataWriteTimer: NodeJS.Timeout | null = null;
 let pendingMetadataStr: string | null = null;
 
 export function loadMetadataOverlay(): ModelMetadata {
+  // A debounced write has not reached disk yet: read what is pending, or the
+  // next persist would merge over a stale file and drop the first write — and
+  // a provider build here would bake the previous overlay.
+  if (pendingMetadataStr !== null) {
+    try { return JSON.parse(pendingMetadataStr); } catch {}
+  }
   if (existsSync(METADATA_JSON)) {
     try { return JSON.parse(readFileSync(METADATA_JSON, "utf-8")); } catch {}
   }
@@ -138,16 +150,41 @@ export function migrateMetadataKeys(overlay: ModelMetadata, serverId: string, ap
   return changed;
 }
 
+/** Everything describing one thinking classification, as one unit. */
+const THINKING_FIELDS = [
+  "thinking",
+  "effortLevels",
+  "effortAliases",
+  "effortOff",
+  "effortOffToken",
+  "effortVarNames",
+] as const;
+
 /** Merge an entry for server:model into the persisted overlay. */
 export function persistModelMetadata(serverId: string, modelId: string, data: ModelMetadataEntry): void {
   const overlay = loadMetadataOverlay();
   if (!overlay[serverId]) overlay[serverId] = {};
   const existing = overlay[serverId][modelId] || {};
-  const merged = { ...existing, ...data };
+  const base: Record<string, unknown> = { ...existing };
+  // A thinking classification replaces the previous one wholesale: fields of an
+  // old style (effort → toggle, or thinking → none) must not survive beside it.
+  // Sibling keys — tuning, contextWindow, sampling — are never touched.
+  if ("thinking" in data) {
+    for (const field of THINKING_FIELDS) delete base[field];
+  }
+  // An explicit undefined clears the key (data.thinking = undefined means the
+  // model no longer exposes thinking at all)
+  for (const [k, v] of Object.entries(data)) {
+    if (v === undefined) delete base[k];
+    else base[k] = v;
+  }
+  const merged = base as ModelMetadataEntry;
   // /props answers the same way every session; re-persisting what is already
   // stored must not rewrite the file
   if (JSON.stringify(merged) === JSON.stringify(existing)) return;
-  overlay[serverId][modelId] = merged;
+  if (Object.keys(merged).length === 0) delete overlay[serverId][modelId];
+  else overlay[serverId][modelId] = merged;
+  if (Object.keys(overlay[serverId]).length === 0) delete overlay[serverId];
   saveMetadataOverlay(overlay);
 }
 
@@ -169,6 +206,7 @@ export function applyMetadataOverlay(model: Record<string, any>, serverId: strin
           aliases: entry.effortAliases,
           off: entry.effortOff === true,
           offToken: entry.effortOffToken,
+          varNames: entry.effortVarNames,
         });
         break;
       case "toggle":
@@ -255,7 +293,13 @@ export async function discoverModelMetadata(
         if (style.effort.aliases) metadata.effortAliases = style.effort.aliases;
         metadata.effortOff = style.effort.off;
         if (style.effort.offToken) metadata.effortOffToken = style.effort.offToken;
+        if (style.effort.varNames) metadata.effortVarNames = style.effort.varNames;
       }
+      updated = true;
+    } else if (loadMetadataOverlay()[serverId]?.[modelId]?.thinking) {
+      // A model replaced under this id lost its thinking template: clear the
+      // stale classification instead of keeping levels the model cannot take
+      metadata.thinking = undefined;
       updated = true;
     }
 
@@ -278,7 +322,11 @@ export async function discoverModelMetadata(
 
     if (!updated) return;
 
-    // Lazy re-sync to apply overlay to models.json without blocking
+    // Flush before the re-sync: the refresh rebuilds the catalog from disk, so
+    // the discovered overlay has to be there when it reads
+    flushMetadataWrite();
+
+    // Lazy re-sync to apply the overlay to the native provider without blocking
     hooks?.onUpdated?.();
   } catch (error) {
     const err = error as Error;

@@ -6,7 +6,7 @@
  * HOME is redirected to a temp dir BEFORE importing the module because
  * the METADATA_JSON path binds at module load.
  */
-import { describe, it, expect, afterAll, beforeAll } from "vitest";
+import { describe, it, expect, afterAll, beforeAll, beforeEach } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,14 +19,24 @@ mkdirSync(agentDir, { recursive: true });
 const metadataFile = join(agentDir, "llama-metadata.json");
 
 const md = await import("../metadata");
+const srv = await import("../server");
 
 afterAll(() => {
   md.flushMetadataWrite();
   rmSync(home, { recursive: true, force: true });
 });
 
+// One file, one module, a debounced writer: drain what an earlier test queued
+// (its timer would otherwise land in the middle of this test) and start empty,
+// so no test depends on the order it ran in.
+beforeEach(() => {
+  md.flushMetadataWrite();
+  rmSync(metadataFile, { force: true });
+});
+
 describe("loadMetadataOverlay", () => {
   it("missing file → empty overlay", () => {
+    rmSync(metadataFile, { force: true }); // independent of test order
     expect(md.loadMetadataOverlay()).toEqual({});
   });
 
@@ -54,6 +64,46 @@ describe("persistModelMetadata", () => {
     expect(JSON.parse(readFileSync(metadataFile, "utf-8"))["local-1"]["m1"]).toEqual({
       thinking: "toggle",
       contextWindow: 8192,
+    });
+    rmSync(metadataFile);
+  });
+  it("a new classification replaces the old style's fields and keeps siblings", () => {
+    writeFileSync(metadataFile, JSON.stringify({ "local-1": { "m1": {
+      thinking: "effort",
+      effortLevels: ["low", "medium"],
+      effortOffToken: "none",
+      effortVarNames: ["thinking_effort"],
+      tuning: { samplingParams: { top_k: 20 } },
+      contextWindow: 4096,
+    } } }));
+    md.persistModelMetadata("local-1", "m1", { thinking: "toggle" });
+    md.flushMetadataWrite();
+    // effort fields described the old template; tuning/contextWindow are unrelated
+    expect(JSON.parse(readFileSync(metadataFile, "utf-8"))["local-1"]["m1"]).toEqual({
+      thinking: "toggle",
+      tuning: { samplingParams: { top_k: 20 } },
+      contextWindow: 4096,
+    });
+    rmSync(metadataFile);
+  });
+
+  it("an explicit undefined clears the key, and an emptied entry is dropped", () => {
+    writeFileSync(metadataFile, JSON.stringify({ "local-1": { "m1": { thinking: "toggle" } } }));
+    md.persistModelMetadata("local-1", "m1", { thinking: undefined });
+    md.flushMetadataWrite();
+    expect(JSON.parse(readFileSync(metadataFile, "utf-8"))).toEqual({});
+    rmSync(metadataFile);
+  });
+
+  it("a buffered write is visible to the next read (no lost update)", () => {
+    rmSync(metadataFile, { force: true });
+    md.persistModelMetadata("local-1", "m1", { contextWindow: 1000 });
+    expect(md.loadMetadataOverlay()["local-1"]?.["m1"]).toEqual({ contextWindow: 1000 });
+    md.persistModelMetadata("local-1", "m1", { thinking: "toggle" });
+    md.flushMetadataWrite();
+    expect(JSON.parse(readFileSync(metadataFile, "utf-8"))["local-1"]["m1"]).toEqual({
+      contextWindow: 1000,
+      thinking: "toggle",
     });
     rmSync(metadataFile);
   });
@@ -129,6 +179,25 @@ describe("applyMetadataOverlay", () => {
     expect(model.maxTokens).toBe(32768);
   });
 
+  it("effortVarNames: only the variable the template reads is emitted", () => {
+    const model: Record<string, any> = { id: "m1" };
+    md.applyMetadataOverlay(model, "local-1", {
+      "local-1": {
+        "m1": {
+          thinking: "effort",
+          effortLevels: ["low", "medium"],
+          effortOff: true,
+          effortOffToken: "none",
+          effortVarNames: ["thinking_effort"],
+        },
+      },
+    });
+    const kwargs = model.compat.chatTemplateKwargs;
+    expect(kwargs["thinking_effort"]).toEqual({ "$var": "thinking.effort" });
+    expect(kwargs["reasoning_effort"]).toBeUndefined();
+    expect(kwargs["reasoning_strength"]).toBeUndefined();
+  });
+
   it("no entry → model untouched", () => {
     const model: Record<string, any> = { id: "unknown" };
     md.applyMetadataOverlay(model, "local-1", { "local-1": {} });
@@ -180,18 +249,27 @@ describe("discoverModelMetadata (integration, local HTTP server)", () => {
     process.env.LLAMA_SERVER_URL = `http://127.0.0.1:${port}`;
   });
 
+  // The server list is chosen by LLAMA_SERVER_URL, which the other discovery
+  // describe points somewhere else: pin it (and drop the settings cache) per test
+  // so the two cannot interfere in any order.
+  beforeEach(() => {
+    process.env.LLAMA_SERVER_URL = `http://127.0.0.1:${(server.address() as any).port}`;
+    srv.resetSettingsCache();
+  });
+
   afterAll(async () => {
     delete process.env.LLAMA_SERVER_URL;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
   it("fetches /props, classifies the style, persists, and triggers onUpdated", async () => {
+    const before = requests; // whatever earlier tests fetched
     await md.discoverModelMetadata("local-1", "disc-model", {
       notify: (msg) => { seen.push({ notify: msg }); },
       onStatus: (s) => { seen.push({ status: s }); },
       onUpdated: () => { seen.push({ updated: true }); },
     });
-    expect(requests).toBe(1);
+    expect(requests).toBe(before + 1); // this model, fetched once
     md.flushMetadataWrite();
     const stored = JSON.parse(readFileSync(metadataFile, "utf-8"));
     expect(stored["local-1"]["disc-model"]).toEqual({
@@ -202,12 +280,78 @@ describe("discoverModelMetadata (integration, local HTTP server)", () => {
   });
 
   it("does not re-fetch an already-discovered model", async () => {
+    await md.discoverModelMetadata("local-1", "disc-model"); // first call if order shuffled it here
+    const before = requests;
     await md.discoverModelMetadata("local-1", "disc-model");
-    expect(requests).toBe(1);
+    expect(requests).toBe(before);
   });
 
   it("unknown server id → no fetch", async () => {
+    const before = requests;
     await md.discoverModelMetadata("nope", "whatever");
-    expect(requests).toBe(1);
+    expect(requests).toBe(before);
+  });
+});
+
+// A second fake: an effort template, so the names the template reads (not the
+// two standard ones) are what lands in the overlay.
+describe("discoverModelMetadata (effort template)", () => {
+  let server2: http.Server;
+
+  beforeAll(async () => {
+    server2 = http.createServer((req, res) => {
+      if (req.url?.startsWith("/props")) {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({
+          is_sleeping: false,
+          chat_template: [
+            "{%- if thinking_effort is not defined -%}{%- set thinking_effort = 'low' -%}{%- endif -%}",
+            "{%- if thinking_effort in ['low', 'high'] -%}think{%- endif -%}",
+          ].join("\n"),
+          default_generation_settings: { n_ctx: 8192 },
+        }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((resolve) => server2.listen(0, "127.0.0.1", resolve));
+    process.env.LLAMA_SERVER_URL = `http://127.0.0.1:${(server2.address() as any).port}`;
+    // server.ts memoizes settings in module scope: drop the previous fake's URL
+    srv.resetSettingsCache();
+  });
+
+  beforeEach(() => {
+    process.env.LLAMA_SERVER_URL = `http://127.0.0.1:${(server2.address() as any).port}`;
+    srv.resetSettingsCache();
+  });
+
+  afterAll(async () => {
+    delete process.env.LLAMA_SERVER_URL;
+    (await import("../server")).resetSettingsCache();
+    await new Promise<void>((resolve) => server2.close(() => resolve()));
+  });
+
+  it("persists the effort variable names the template reads", async () => {
+    rmSync(metadataFile, { force: true });
+    await md.discoverModelMetadata("local-1", "effort-model");
+    md.flushMetadataWrite();
+    expect(JSON.parse(readFileSync(metadataFile, "utf-8"))["local-1"]["effort-model"]).toMatchObject({
+      thinking: "effort",
+      effortLevels: ["low", "high"],
+      effortVarNames: ["thinking_effort"],
+    });
+    rmSync(metadataFile);
+  });
+
+  it("onUpdated already finds the overlay on disk (flush before the re-sync)", async () => {
+    rmSync(metadataFile, { force: true });
+    let onDisk: any;
+    await md.discoverModelMetadata("local-1", "flush-model", {
+      // The re-sync rebuilds the catalog from disk, so the write has to be there
+      onUpdated: () => { onDisk = JSON.parse(readFileSync(metadataFile, "utf-8")); },
+    });
+    expect(onDisk["local-1"]["flush-model"]).toMatchObject({ thinking: "effort" });
+    rmSync(metadataFile);
   });
 });
