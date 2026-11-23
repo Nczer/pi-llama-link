@@ -177,8 +177,16 @@ export async function startInflightWatch(opts: {
     }
   };
 
-  void heartbeat();
-  heartbeatTimer = setInterval(() => void heartbeat(), heartbeatMs);
+  // A rejection escaping the beat would be an unhandledRejection, which Node
+  // raises as an uncaughtException — and pi exits on that. The beat is
+  // best-effort by construction (rpc swallows, the glue swallows stale ctx), so
+  // there is nothing a caller could do with the error anyway.
+  const beat = (): void => {
+    void heartbeat().catch(() => undefined);
+  };
+  beat();
+  heartbeatTimer = setInterval(beat, heartbeatMs);
+  heartbeatTimer.unref?.(); // a watcher must not keep a quitting process alive
 }
 
 /** Stop the watcher; clears the status bar if we were showing. */

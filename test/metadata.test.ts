@@ -109,6 +109,53 @@ describe("persistModelMetadata", () => {
   });
 });
 
+describe("an overlay write that cannot land", () => {
+  // A directory sitting at the target path makes the rename fail (EISDIR) the
+  // way a read-only fs or a full disk would — deterministically, and without
+  // depending on the machine's permissions.
+  it("flush reports the failure, keeps the values, and the next flush lands them", () => {
+    rmSync(metadataFile, { force: true });
+    mkdirSync(metadataFile);
+    try {
+      md.persistModelMetadata("local-1", "m1", { contextWindow: 2048 });
+      const failed = md.flushMetadataWrite();
+      expect(failed).toBeTruthy();
+      expect(md.getOverlayWriteError()).toBe(failed);
+      // An unwritable file must not cost the edit: the session still reads it back.
+      expect(md.loadMetadataOverlay()["local-1"]?.["m1"]).toEqual({ contextWindow: 2048 });
+    } finally {
+      rmSync(metadataFile, { recursive: true });
+    }
+    // The retry carries the content that the failed write held on to.
+    expect(md.flushMetadataWrite()).toBeNull();
+    expect(JSON.parse(readFileSync(metadataFile, "utf-8"))["local-1"]["m1"]).toEqual({ contextWindow: 2048 });
+    expect(md.getOverlayWriteError()).toBeNull();
+  });
+
+  it("the debounce timer swallows the failure — an escaped throw would exit pi", async () => {
+    rmSync(metadataFile, { force: true });
+    mkdirSync(metadataFile);
+    const escaped: unknown[] = [];
+    const collect = (err: unknown): void => { escaped.push(err); };
+    // Registered listeners replace Node's fatal default for the duration, so an
+    // escaped error lands here instead of ending the test process.
+    process.on("uncaughtException", collect);
+    process.on("unhandledRejection", collect);
+    try {
+      md.persistModelMetadata("local-1", "m1", { contextWindow: 3000 });
+      await new Promise((r) => setTimeout(r, md.METADATA_DEBOUNCE_MS + 300));
+      expect(escaped).toEqual([]);
+      expect(md.getOverlayWriteError()).toBeTruthy();
+      expect(md.loadMetadataOverlay()["local-1"]?.["m1"]).toEqual({ contextWindow: 3000 });
+    } finally {
+      process.off("uncaughtException", collect);
+      process.off("unhandledRejection", collect);
+      rmSync(metadataFile, { recursive: true });
+      md.flushMetadataWrite(); // drain the pending content for the tests below
+    }
+  });
+});
+
 describe("migrateMetadataKeys", () => {
   it("re-keys real ids to alias ids, alias-keyed entries win", () => {
     const overlay: md.ModelMetadata = {

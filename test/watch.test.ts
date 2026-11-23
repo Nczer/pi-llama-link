@@ -238,4 +238,42 @@ describe("watcher lifecycle (local HTTP server)", () => {
     expect(watch.isInflightWatchActive()).toBe(false);
     expect(seen).toEqual([]);
   });
+
+  it("a throwing glue cannot escape the heartbeat beat", async () => {
+    // The beat runs on an interval: a rejection reaching the process is an
+    // unhandledRejection, which Node raises as an uncaughtException and pi
+    // answers by exiting. The watcher must outlive a dead UI, not take pi with it.
+    const server = await startServer({
+      // Alternating load states: the display dedupes, so only a state change
+      // reaches the glue — and that is the beat whose survival matters here.
+      // The last entry is held, but the alternation runs long enough.
+      models: Array.from({ length: 24 }, (_, i) => ({ data: [modelEntry(i % 2 ? "unloaded" : "loading")] })),
+      sseStatus: 404,
+    });
+    const url = `http://127.0.0.1:${(server.address() as any).port}`;
+    let beats = 0;
+    const glue = {
+      getTheme: () => theme,
+      setStatus: () => {
+        beats++;
+        throw new Error("dead ui");
+      },
+    };
+    const escaped: unknown[] = [];
+    const collect = (err: unknown): void => { escaped.push(err); };
+    process.on("uncaughtException", collect);
+    process.on("unhandledRejection", collect);
+    try {
+      await watch.startInflightWatch({ server: cfg(url), modelId: "m1", ctx: "fake", glue, pollMs: 15 });
+      await new Promise((r) => setTimeout(r, 200)); // a dozen beats
+      expect(beats).toBeGreaterThan(2); // it kept beating through every throw
+      expect(escaped).toEqual([]);
+      expect(watch.isInflightWatchActive()).toBe(true);
+    } finally {
+      process.off("uncaughtException", collect);
+      process.off("unhandledRejection", collect);
+      watch.stopInflightWatch();
+      await closeServer(server);
+    }
+  });
 });

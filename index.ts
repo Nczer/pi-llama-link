@@ -915,12 +915,15 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
   saveMetadataOverlay(overlay);
   if (modelId !== current.id) {
     ctx.ui.notify(`sampling tuned for ${modelId} — applies when you switch to it`, "info");
-    flushMetadataWrite(); // the refresh below would otherwise race the debounce
+    // the refresh below would otherwise race the debounce
+    const failed = flushMetadataWrite();
+    if (failed) ctx.ui.notify(`tuning kept for this session, but llama-metadata.json was not written: ${failed}`, "warning");
     return;
   }
   // One re-apply for the whole session of edits, not one per key; the
   // refresh reads the overlay from disk, so flush the debounce first
-  flushMetadataWrite();
+  const failed = flushMetadataWrite();
+  if (failed) ctx.ui.notify(`tuning kept for this session, but llama-metadata.json was not written: ${failed}`, "warning");
   const applied = await reapplyModel(pi, ctx, providerId, modelId);
   ctx.ui.notify(
     applied ? `sampling for ${modelId} applied to this session` : `sampling for ${modelId} saved; /reload to apply`,
@@ -1092,6 +1095,8 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
     stopInflightWatch();
     stopPrefillWatch();
     clearCatalogStash();
+    // Nothing left to report to: the UI is going away. A write that failed
+    // earlier already surfaced at the tuning prompt that asked for it.
     flushMetadataWrite();
     clearCaches();
     resetDiscoveryState();

@@ -67,6 +67,17 @@ export interface ModelMetadata {
 
 let metadataWriteTimer: NodeJS.Timeout | null = null;
 let pendingMetadataStr: string | null = null;
+let overlayWriteError: string | null = null;
+
+/** How long a tuned key sits in memory before it reaches disk. */
+export const METADATA_DEBOUNCE_MS = 1000;
+
+/** Why the overlay could not reach disk, or null while writes land. The caller
+ *  that the user is waiting on reports it (the tuning path in index.ts); it is
+ *  kept here so the failure is still findable after that toast is gone. */
+export function getOverlayWriteError(): string | null {
+  return overlayWriteError;
+}
 
 export function loadMetadataOverlay(): ModelMetadata {
   // A debounced write has not reached disk yet: read what is pending, or the
@@ -81,20 +92,44 @@ export function loadMetadataOverlay(): ModelMetadata {
   return {};
 }
 
+/**
+ * Land the pending overlay. **Never throws** — the usual caller is a timer
+ * callback, and a throw escaping one is an uncaughtException, which pi answers
+ * by exiting. On failure the pending content stays put: the session keeps the
+ * values (loadMetadataOverlay reads pending first) and the next flush retries,
+ * so an unwritable file costs a message and not the tuning just typed.
+ */
+function writeOverlayNow(): string | null {
+  if (pendingMetadataStr === null) return null;
+  try {
+    atomicWrite(METADATA_JSON, pendingMetadataStr);
+  } catch (err) {
+    overlayWriteError = err instanceof Error ? err.message : String(err);
+    return overlayWriteError;
+  }
+  pendingMetadataStr = null;
+  overlayWriteError = null;
+  return null;
+}
+
 export function saveMetadataOverlay(metadata: ModelMetadata): void {
   if (metadataWriteTimer) clearTimeout(metadataWriteTimer);
   pendingMetadataStr = JSON.stringify(metadata, null, 2) + "\n";
   metadataWriteTimer = setTimeout(() => {
-    if (pendingMetadataStr) atomicWrite(METADATA_JSON, pendingMetadataStr);
     metadataWriteTimer = null;
-    pendingMetadataStr = null;
-  }, 1000);
+    writeOverlayNow();
+  }, METADATA_DEBOUNCE_MS);
+  metadataWriteTimer.unref?.(); // a pending write must not keep a quitting process alive
 }
 
-/** Flush a pending debounced write (session shutdown). */
-export function flushMetadataWrite(): void {
+/**
+ * Flush a pending debounced write (session shutdown, or before anything reads
+ * the overlay back off disk). Answers with the write error, null once the
+ * overlay is on disk.
+ */
+export function flushMetadataWrite(): string | null {
   if (metadataWriteTimer) { clearTimeout(metadataWriteTimer); metadataWriteTimer = null; }
-  if (pendingMetadataStr) { atomicWrite(METADATA_JSON, pendingMetadataStr); pendingMetadataStr = null; }
+  return writeOverlayNow();
 }
 
 /**
