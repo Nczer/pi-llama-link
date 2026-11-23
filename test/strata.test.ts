@@ -16,6 +16,8 @@ const home = mkdtempSync(join(tmpdir(), "llama-link-strata-"));
 process.env.HOME = home;
 mkdirSync(join(home, ".pi", "agent"), { recursive: true });
 
+import type { LoadProgressState } from "../server";
+
 const server = await import("../server");
 
 afterAll(() => {
@@ -43,7 +45,7 @@ const startFake = (
       req.on("end", () => {
         const rec: Recorded = { method: req.method, url: req.url, body };
         seen.push(rec);
-        const path = req.url?.split("?")[0];
+        const path = (req.url ?? "").split("?")[0];
         const h = handlers[path];
         if (!h) {
           res.writeHead(404, { "content-type": "application/json" });
@@ -269,7 +271,7 @@ describe("loadModelAndWait (strata)", () => {
       "/models": (_r, res) => json(res, 200, loadDone ? loaded : unloaded),
     });
     try {
-      const statuses: Array<server.LoadProgressState | undefined> = [];
+      const statuses: Array<LoadProgressState | undefined> = [];
       let statusBeforeLoad = false;
       await server.loadModelAndWait(cfg("strata-wait", url), "m1", (s) => {
         statuses.push(s);

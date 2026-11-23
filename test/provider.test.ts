@@ -18,8 +18,19 @@ const home = mkdtempSync(join(tmpdir(), "llama-link-provider-"));
 process.env.HOME = home;
 mkdirSync(join(home, ".pi", "agent"), { recursive: true });
 
+import type { ModelsDataProperty } from "../server";
+import type { ModelMetadata } from "../metadata";
+
 const provider = await import("../provider");
 const serverMod = await import("../server");
+
+/** pi types a provider's catalog methods as optional (a provider need not
+ *  implement them); llama-link always builds them, so the narrowing lives here
+ *  once instead of as an assertion at every call site. */
+type BuiltProvider = ReturnType<typeof provider.createLlamaLinkProvider>;
+const buildProvider = (server: Parameters<typeof provider.createLlamaLinkProvider>[0]) =>
+  provider.createLlamaLinkProvider(server) as BuiltProvider &
+    Required<Pick<BuiltProvider, "getModels" | "refreshModels">>;
 
 afterAll(() => {
   delete process.env.LLAMA_SERVER_URL;
@@ -30,7 +41,7 @@ afterAll(() => {
 
 const SERVER = "local-1";
 
-const MODELS: serverMod.ModelsDataProperty[] = [
+const MODELS: ModelsDataProperty[] = [
   {
     id: "real-qwen",
     aliases: ["qwen"],
@@ -46,7 +57,7 @@ const MODELS: serverMod.ModelsDataProperty[] = [
   { id: "real-plain" }, // no alias, no meta, no architecture
 ];
 
-const OVERLAY: import("../metadata").ModelMetadata = {
+const OVERLAY: ModelMetadata = {
   [SERVER]: {
     qwen: { thinking: "effort", effortLevels: ["high", "medium"], effortAliases: { max: "high" } },
     gemma: { thinking: "toggle", contextWindow: 65536 },
@@ -59,8 +70,8 @@ const PREVIOUS: Array<Record<string, any>> = [
 ];
 
 function build(
-  models: serverMod.ModelsDataProperty[] = MODELS,
-  overlay: import("../metadata").ModelMetadata = OVERLAY,
+  models: ModelsDataProperty[] = MODELS,
+  overlay: ModelMetadata = OVERLAY,
   previous: Array<Record<string, any>> = PREVIOUS,
 ) {
   return provider.buildModels(
@@ -113,7 +124,7 @@ describe("resolveApiIds", () => {
 
 describe("filterExposed", () => {
   it("drops auto-exposed HF cache entries, keeps the rest", () => {
-    const models: serverMod.ModelsDataProperty[] = [
+    const models: ModelsDataProperty[] = [
       { id: "Qwen/Qwen3-8B", status: { value: "loaded", args: ["--hf-repo", "Qwen/Qwen3-8B"] } },
       { id: "real-1", status: { value: "loaded", args: ["--hf-repo", "someone-else/repo"] } },
       { id: "real-2" },
@@ -165,7 +176,7 @@ describe("buildModels: context size", () => {
   });
 
   it("router-style --ctx-size args count as reported", () => {
-    const models: serverMod.ModelsDataProperty[] = [
+    const models: ModelsDataProperty[] = [
       { id: "real-1", status: { value: "loaded", args: ["--ctx-size", "12288"] } },
     ];
     expect(byId(build(models, {}, []), "real-1").contextWindow).toBe(12288);
@@ -265,7 +276,7 @@ describe("native provider: refreshModels", () => {
     provider.clearCatalogStash();
     const server = serverMod.resolveServers()[0];
     expect(server.id).toBe(SERVER);
-    const p = provider.createLlamaLinkProvider(server);
+    const p = buildProvider(server);
 
     const ctx = makeContext();
     await p.refreshModels(ctx);
@@ -286,7 +297,7 @@ describe("native provider: refreshModels", () => {
 
   it("a stashed catalog is consumed instead of fetching", async () => {
     const server = serverMod.resolveServers()[0];
-    const p = provider.createLlamaLinkProvider(server);
+    const p = buildProvider(server);
     requests = 0;
     provider.stashCatalogs([{ server, ready: true, models: liveModels, mode: "router" }]);
 
@@ -300,7 +311,7 @@ describe("native provider: refreshModels", () => {
 
   it("offline refresh (allowNetwork=false) publishes a stashed catalog without fetching", async () => {
     const server = serverMod.resolveServers()[0];
-    const p = provider.createLlamaLinkProvider(server);
+    const p = buildProvider(server);
     requests = 0;
     provider.stashCatalogs([{ server, ready: true, models: liveModels, mode: "router" }]);
 
@@ -316,7 +327,7 @@ describe("native provider: refreshModels", () => {
 
   it("offline refresh without a stash restores the stored catalog, fetches nothing", async () => {
     const server = serverMod.resolveServers()[0];
-    const p = provider.createLlamaLinkProvider(server);
+    const p = buildProvider(server);
     requests = 0;
     provider.clearCatalogStash();
     const storedModels = [
@@ -341,7 +352,7 @@ describe("native provider: refreshModels", () => {
     process.env.LLAMA_SERVER_URL = "http://127.0.0.1:1"; // dead port
     try {
       const server = serverMod.resolveServers()[0];
-      const p = provider.createLlamaLinkProvider(server);
+      const p = buildProvider(server);
     const storedModels = [
       {
         id: "short-1", name: "short-1", provider: SERVER, api: "openai-completions",
@@ -376,7 +387,7 @@ describe("native provider: refreshModels", () => {
         },
       }));
       const server = serverMod.resolveServers()[0];
-      const p = provider.createLlamaLinkProvider(server);
+      const p = buildProvider(server);
 
       const ctx = makeContext(); // no stored catalog
       await p.refreshModels(ctx);
@@ -399,7 +410,7 @@ describe("native provider: refreshModels", () => {
   it("unchanged catalog → no persistence", async () => {
     provider.clearCatalogStash();
     const server = serverMod.resolveServers()[0];
-    const p = provider.createLlamaLinkProvider(server);
+    const p = buildProvider(server);
 
     // First refresh publishes the catalog; feed it back as stored state.
     const first = makeContext();
@@ -416,7 +427,7 @@ describe("native provider: refreshModels", () => {
   it("a vanished server keeps its stored catalog without touching the network", async () => {
     // The server id is no longer in the live config
     const server = { id: "local-2", name: "Gone", url: "http://127.0.0.1:1" };
-    const p = provider.createLlamaLinkProvider(server);
+    const p = buildProvider(server);
     const storedModels = [
       {
         id: "m1", name: "m1", provider: "local-2", api: "openai-completions",
@@ -434,7 +445,7 @@ describe("native provider: refreshModels", () => {
   it("restored store gets the current metadata tuning re-baked", async () => {
     provider.clearCatalogStash();
     const server = { id: "local-2", name: "Gone", url: "http://127.0.0.1:1" };
-    const p = provider.createLlamaLinkProvider(server);
+    const p = buildProvider(server);
     const storedModels = [
       {
         id: "m1", name: "m1", provider: "local-2", api: "openai-completions",

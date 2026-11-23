@@ -79,7 +79,9 @@ export interface ModelsDataProperty {
     progress?: { stages?: unknown[]; current?: string; stage?: string; value?: number };
   };
   architecture?: { input_modalities: string[] };
-  meta?: { n_ctx: number; n_ctx_train: number };
+  // Neither key is guaranteed: contextSize() reads n_ctx, then n_ctx_train, and
+  // a server that reports only one is a normal catalog, not a broken one.
+  meta?: { n_ctx?: number; n_ctx_train?: number };
 }
 
 export interface ModelsResponse {

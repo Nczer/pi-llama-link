@@ -16,6 +16,8 @@ const home = mkdtempSync(join(tmpdir(), "llama-link-watch-"));
 process.env.HOME = home;
 mkdirSync(join(home, ".pi", "agent"), { recursive: true });
 
+import type { WatchGlue } from "../watch";
+
 const watch = await import("../watch");
 
 afterAll(() => {
@@ -119,7 +121,7 @@ describe("watcher lifecycle (local HTTP server)", () => {
 
   const cfg = (url: string) => ({ id: "local-1", name: "Local", url });
 
-  const glueFor = (seen: Array<string | undefined>): watch.WatchGlue => ({
+  const glueFor = (seen: Array<string | undefined>): WatchGlue => ({
     getTheme: () => theme,
     setStatus: (_c, v) => seen.push(v),
   });

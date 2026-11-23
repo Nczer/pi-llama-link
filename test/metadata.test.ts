@@ -18,6 +18,8 @@ const agentDir = join(home, ".pi", "agent");
 mkdirSync(agentDir, { recursive: true });
 const metadataFile = join(agentDir, "llama-metadata.json");
 
+import type { ModelMetadata } from "../metadata";
+
 const md = await import("../metadata");
 const srv = await import("../server");
 
@@ -158,7 +160,7 @@ describe("an overlay write that cannot land", () => {
 
 describe("migrateMetadataKeys", () => {
   it("re-keys real ids to alias ids, alias-keyed entries win", () => {
-    const overlay: md.ModelMetadata = {
+    const overlay: ModelMetadata = {
       "local-1": {
         "real-a": { contextWindow: 100 },
         "alias-b": { contextWindow: 200 }, // pre-existing alias entry
@@ -174,7 +176,7 @@ describe("migrateMetadataKeys", () => {
   });
 
   it("no change when ids are unchanged or server unknown", () => {
-    const overlay: md.ModelMetadata = { "local-1": { "a": {} } };
+    const overlay: ModelMetadata = { "local-1": { "a": {} } };
     expect(md.migrateMetadataKeys(overlay, "local-1", new Map([["a", "a"]]))).toBe(false);
     expect(md.migrateMetadataKeys(overlay, "other", new Map([["x", "y"]]))).toBe(false);
   });
@@ -182,7 +184,7 @@ describe("migrateMetadataKeys", () => {
 
 describe("cleanupStaleMetadata", () => {
   it("prunes removed models, keeps unreachable servers, drops empty entries", () => {
-    const overlay: md.ModelMetadata = {
+    const overlay: ModelMetadata = {
       "local-1": { "kept": {}, "gone": {} },
       "local-2": { "whatever": {} }, // unreachable — untouched
       "local-3": {}, // reachable but no valid models
@@ -199,7 +201,7 @@ describe("cleanupStaleMetadata", () => {
 describe("applyMetadataOverlay", () => {
   it("effort entry → thinking config with levels/aliases/off", () => {
     const model: Record<string, any> = { id: "m1" };
-    const overlay: md.ModelMetadata = {
+    const overlay: ModelMetadata = {
       "local-1": {
         "m1": {
           thinking: "effort",
@@ -217,7 +219,7 @@ describe("applyMetadataOverlay", () => {
 
   it("toggle entry → enable_thinking toggle; contextWindow overrides both caps", () => {
     const model: Record<string, any> = { id: "m1", contextWindow: 4096, maxTokens: 4096 };
-    const overlay: md.ModelMetadata = {
+    const overlay: ModelMetadata = {
       "local-1": { "m1": { thinking: "toggle", contextWindow: 32768 } },
     };
     md.applyMetadataOverlay(model, "local-1", overlay);
@@ -253,7 +255,7 @@ describe("applyMetadataOverlay", () => {
 
   it("tuning is baked into the model record (flat + per-level)", () => {
     const model: Record<string, any> = { id: "m1", samplingParams: { temperature: 0.9 } };
-    const overlay: md.ModelMetadata = {
+    const overlay: ModelMetadata = {
       "local-1": {
         "m1": {
           tuning: {

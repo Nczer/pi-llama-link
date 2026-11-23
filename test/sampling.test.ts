@@ -9,6 +9,7 @@ import {
   parseSamplingValue,
   exposedLevels,
   clampLevel,
+  type Level,
   effectiveLevel,
   effectiveSampling,
   readOverride,
@@ -95,10 +96,10 @@ describe("exposedLevels", () => {
 
 describe("clampLevel", () => {
   it("climbs first, then descends (pi's search order)", () => {
-    const supported = ["off", "low", "high"];
-    expect(clampLevel("medium", supported as any)).toBe("high");
-    expect(clampLevel("max", supported as any)).toBe("high");
-    expect(clampLevel("minimal", supported as any)).toBe("low");
+    const supported: Level[] = ["off", "low", "high"];
+    expect(clampLevel("medium", supported)).toBe("high");
+    expect(clampLevel("max", supported)).toBe("high");
+    expect(clampLevel("minimal", supported)).toBe("low");
     expect(clampLevel("high", supported)).toBe("high");
   });
   it("unknown level → first supported", () => {
@@ -163,7 +164,8 @@ describe("effectiveSampling", () => {
 });
 
 describe("setSampling", () => {
-  const base = () => ({ id: "m1", sampling: { temperature: 0.8 } });
+  const base = (): { id: string; sampling: { temperature: number }; tuning?: Record<string, unknown> } =>
+    ({ id: "m1", sampling: { temperature: 0.8 } });
 
   it("writes a flat value into entry.tuning", () => {
     const e = base();
