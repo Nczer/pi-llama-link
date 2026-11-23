@@ -12,6 +12,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const COPIES: Array<[string, string]> = [
   ["ui-kit.ts", join(here, "..", "..", "ui-kit", "kit.ts")],
   ["ext-settings.ts", join(here, "..", "..", "ui-kit", "ext-settings.ts")],
+  ["ui-lock.ts", join(here, "..", "..", "ui-kit", "ui-lock.ts")],
 ];
 
 const sha = (p: string) => createHash("sha256").update(readFileSync(p)).digest("hex");

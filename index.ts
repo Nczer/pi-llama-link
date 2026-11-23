@@ -27,6 +27,7 @@ import {
   saveMetadataOverlay,
 } from "./metadata";
 import { readModelsJson } from "./models-json";
+import { withUILock } from "./ui-lock";
 import {
   createLlamaLinkProvider,
   clearCatalogStash,
@@ -368,7 +369,7 @@ async function pickLoadServer(
     return { server: reachable[0].server, info };
   }
   const names = reachable.map((s) => s.server.name);
-  const choice = ctx.hasUI ? await ctx.ui.select("Load model on which server:", names) : names[0];
+  const choice = ctx.hasUI ? await withUILock(() => ctx.ui.select("Load model on which server:", names)) : names[0];
   if (!choice) return undefined;
   const picked = reachable.find((s) => s.server.name === choice);
   return picked ? { server: picked.server, info } : undefined;
@@ -468,7 +469,7 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
     return `${known?.glyph ?? "\u25cb"} ${label}${known && status !== "unloaded" ? ` \u00b7 ${status}` : ""}`;
   });
 
-  const choice = await ctx.ui.select(`Load model on ${server.name}:`, options);
+  const choice = await withUILock(() => ctx.ui.select(`Load model on ${server.name}:`, options));
   if (!choice) return;
 
   const selectedIndex = options.indexOf(choice);
@@ -764,7 +765,7 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
   let modelId = current.id;
   if (entries.length > 1) {
     const ids = [current.id, ...entries.filter((e) => e.id !== current.id).map((e) => e.id)];
-    const choice = await ctx.ui.select("Sampling: which model? (current model first)", ids);
+    const choice = await withUILock(() => ctx.ui.select("Sampling: which model? (current model first)", ids));
     if (!choice || !ids.includes(choice)) return;
     modelId = choice;
   }
@@ -803,9 +804,11 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
   const targets: SamplingTarget[] = ["all", ...exposedLevels(model as Record<string, any>)];
   const pickLevel = async (): Promise<SamplingTarget | undefined> => {
     const items = targets.map((t) => formatTargetItem(t, entry.tuning));
-    const chosen = await ctx.ui.select(
-      [`Sampling · ${modelId}`, `runs at ${levelNote} · server: ${serverText}`].join("\n"),
-      items,
+    const chosen = await withUILock(() =>
+      ctx.ui.select(
+        [`Sampling · ${modelId}`, `runs at ${levelNote} · server: ${serverText}`].join("\n"),
+        items,
+      ),
     );
     const i = items.indexOf(chosen ?? "");
     return i < 0 ? undefined : targets[i];
@@ -832,9 +835,11 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
       const keyItems = SAMPLING_KEYS.map((key) =>
         formatKeyItem(at, key, keyProvenance(override, entry.tuning, defaults, at, key)),
       );
-      const pick = await ctx.ui.select(
-        `${modelId} · ${at === "all" ? "all levels (global)" : `${at} thinking`}`,
-        keyItems,
+      const pick = await withUILock(() =>
+        ctx.ui.select(
+          `${modelId} · ${at === "all" ? "all levels (global)" : `${at} thinking`}`,
+          keyItems,
+        ),
       );
       // Esc (or a list that no longer matches) goes up to the target list
       const keyIndex = keyItems.indexOf(pick ?? "");
@@ -858,9 +863,11 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
         : "the server";
       const ownSource = at === "all" ? "global" : "level";
 
-      const raw = await ctx.ui.input(
-        `${key}: new ${at === "all" ? "global" : `${at} `}value (empty removes it \u2192 ${beneathText})`,
-        SAMPLING_HINTS[key],
+      const raw = await withUILock(() =>
+        ctx.ui.input(
+          `${key}: new ${at === "all" ? "global" : `${at} `}value (empty removes it \u2192 ${beneathText})`,
+          SAMPLING_HINTS[key],
+        ),
       );
       if (raw === undefined) break; // Esc: back to the key list
 
@@ -942,14 +949,14 @@ async function vramMenu(ctx: ExtensionCommandContext, target: ServerConfig): Pro
       "the move is live (the expert cache gives way in ~100 ms); it lasts until the engine process stops",
     ].join("\n");
     const choices = vramChoices(view.figures, view.totalMib);
-    const picked = await ctx.ui.select(header, choices.map((c) => c.label));
+    const picked = await withUILock(() => ctx.ui.select(header, choices.map((c) => c.label)));
     const chosen = choices.find((c) => c.label === picked);
     if (!chosen) return;                              // Esc: leave, as pi's selectors do
 
     let mib: number | null = chosen.kind === "set" ? chosen.mib : null;
     if (chosen.kind === "custom") {
       const card = view.totalMib ? `the card has ${view.totalMib} MiB` : "the card total is unknown";
-      const raw = await ctx.ui.input(`Buffer size in MiB (empty changes nothing) — ${card}`, "e.g. 6144; 0 = no buffer");
+      const raw = await withUILock(() => ctx.ui.input(`Buffer size in MiB (empty changes nothing) — ${card}`, "e.g. 6144; 0 = no buffer"));
       if (raw === undefined) continue;                // Esc: back to the list
       if (!raw.trim()) continue;
       const parsed = parseVramArg(raw.trim());
