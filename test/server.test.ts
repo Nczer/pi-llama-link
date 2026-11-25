@@ -242,11 +242,13 @@ describe("resolveServers", () => {
 });
 
 describe("resolveApiKey", () => {
-  it("placeholder when auth.json is absent (and cached thereafter)", () => {
+  it("placeholder when auth.json is absent, recovered once it appears", () => {
     expect(server.resolveApiKey("local-1")).toBe(server.API_KEY_PLACEHOLDER);
-    // Cache is per-session: a later auth.json must not change this id's key
+    // The auth.json cache keys on (ino, mtimeMs, size) instead of being
+    // per-session, so a key fixed mid-session is picked up by the next command
+    // — no /reload and no cache reset needed.
     writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ "local-1": { key: "k-cpp" } }));
-    expect(server.resolveApiKey("local-1")).toBe(server.API_KEY_PLACEHOLDER);
+    expect(server.resolveApiKey("local-1")).toBe("k-cpp");
   });
 
   it("only the server's own key — a sibling slot's key is never borrowed", () => {

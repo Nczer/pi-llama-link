@@ -88,15 +88,29 @@ export function wrapToWidth(line: string, max: number): string[] {
   };
   for (const word of line.split(" ")) {
     let candidate = word;
+    const sgrAt = /\u001b\[[0-9;]*m/y;
     while (visibleWidth(candidate) > max) {
       let head = "";
-      for (const ch of candidate) {
-        if (visibleWidth(head + ch) > max) break;
+      let i = 0;
+      while (i < candidate.length) {
+        sgrAt.lastIndex = i;
+        const m = sgrAt.exec(candidate);
+        if (m) {
+          head += m[0];
+          i += m[0].length;
+          continue;
+        }
+        const cp = candidate.codePointAt(i)!;
+        const ch = String.fromCodePoint(cp);
+        // Always advance by at least one visible code point so a width-2 glyph
+        // at max === 1 never produces an empty head and an infinite loop.
+        if (visibleWidth(head) > 0 && visibleWidth(head + ch) > max) break;
         head += ch;
+        i += ch.length;
       }
       flush();
       pieces.push(head);
-      candidate = candidate.slice(head.length);
+      candidate = candidate.slice(i);
     }
     if (current === "") {
       current = candidate;
@@ -431,7 +445,17 @@ function frame(theme: Theme, spec: OverlaySpec, width: number, termRows: number,
   const row = (content: string) => vbar + pad(` ${content}`) + vbar;
   const rule = () => vbar + theme.fg("dim", "\u2500".repeat(innerW)) + vbar;
 
-  const bodyRows = renderBlocks(theme, spec.body, cw);
+  const rawBodyRows = renderBlocks(theme, spec.body, cw);
+  // Expand over-wide body rows BEFORE windowing so `page` counts actual
+  // rendered terminal rows and `out.length` never exceeds `maxRows`.
+  const bodyRows: string[] = [];
+  for (const line of rawBodyRows) {
+    if (line === HAIRLINE || line === "" || visibleWidth(line) <= cw) {
+      bodyRows.push(line);
+    } else {
+      bodyRows.push(...wrapToWidth(line, cw));
+    }
+  }
   const maxRows = maxRowsFor(termRows);
 
   // Chrome with the optional lines on, then trimmed. The box must never outgrow
@@ -441,7 +465,7 @@ function frame(theme: Theme, spec: OverlaySpec, width: number, termRows: number,
   const chrome = (withCaveat: boolean, withKey: boolean) => {
     const headLines: string[] = [
       theme.fg("border", `\u256D${"\u2500".repeat(innerW)}\u256E`), // ╭─╮
-      row(theme.bold(theme.fg("accent", spec.title))),
+      row(theme.bold(theme.fg("accent", truncateToWidth(spec.title, cw, ELLIPSIS)))),
       row(""),
     ];
     for (const piece of wrapToWidth(theme.fg("muted", spec.headline), cw)) headLines.push(row(piece));
@@ -469,34 +493,42 @@ function frame(theme: Theme, spec: OverlaySpec, width: number, termRows: number,
   }
   const { head, foot } = pick;
 
-  const maxOffset = Math.max(0, bodyRows.length - page);
-  state.page = page;
+  const effectivePage = Math.max(0, page);
+  const maxOffset = Math.max(0, bodyRows.length - effectivePage);
+  state.page = effectivePage;
   state.total = bodyRows.length;
   state.offset = Math.min(Math.max(0, state.offset), maxOffset);
 
-  const close = page < 1
+  // The close line is what the user reads when the box cannot show the body, so
+  // it is built to fit rather than truncated: truncateToWidth keeps the HEAD,
+  // which would cut exactly the actionable tail — the "too short" explanation
+  // and the `rows a–b of M · ↑↓` position. Degrade by dropping the key
+  // instruction first, then the pager suffix, and truncate only as a last
+  // resort (a terminal this narrow cannot show either way).
+  const pager = `rows ${state.offset + 1}\u2013${state.offset + effectivePage} of ${bodyRows.length} \u00b7 \u2191\u2193 PgUp/PgDn`;
+  let close = page < 1
     ? "Esc or q to close \u00b7 the terminal is too short for this content"
     : maxOffset
-      ? `Esc or q to close \u00b7 rows ${state.offset + 1}\u2013${state.offset + page} of ${bodyRows.length} \u00b7 \u2191\u2193 PgUp/PgDn`
+      ? `Esc or q to close \u00b7 ${pager}`
       : "Esc or q to close";
-  foot.push(row(theme.fg("dim", close)));
+  if (visibleWidth(close) > cw) {
+    if (page < 1) close = "the terminal is too short for this content";
+    else if (maxOffset) {
+      const position = `rows ${state.offset + 1}\u2013${state.offset + effectivePage} of ${bodyRows.length}`;
+      close = visibleWidth(pager) <= cw ? pager : position;
+    } else close = "";
+  }
+  if (close) foot.push(row(theme.fg("dim", truncateToWidth(close, cw, ELLIPSIS))));
   foot.push(theme.fg("border", `\u2570${"\u2500".repeat(innerW)}\u256F`)); // ╰─╯
 
   const out = [...head];
-  for (let i = state.offset; i < Math.min(bodyRows.length, state.offset + page); i++) {
+  for (let i = state.offset; i < Math.min(bodyRows.length, state.offset + effectivePage); i++) {
     const line = bodyRows[i]!;
     if (line === HAIRLINE) {
       out.push(rule());
       continue;
     }
-    if (line === "") {
-      out.push(row(""));
-      continue;
-    }
-    // Only a line wider than the box is wrapped: wrapping folds at spaces and
-    // drops leading whitespace, which would flatten a centre-padded grid (or
-    // any pre-indented raw block) against the left border.
-    for (const piece of visibleWidth(line) > cw ? wrapToWidth(line, cw) : [line]) out.push(row(piece));
+    out.push(row(line));
   }
   out.push(...foot);
   return out;
@@ -519,6 +551,7 @@ export function renderOverlay(theme: Theme, spec: OverlaySpec, width: number, te
  * would take the title with it — so scrolling lives here.
  */
 export async function showOverlay(ctx: ExtensionContext, spec: OverlaySpec): Promise<void> {
+  if (!ctx.hasUI) return;
   const state: ScrollState = { offset: 0, page: 0, total: 0 };
   await ctx.ui.custom<void>(
     (tui, theme, _keybindings, done) => {
@@ -606,16 +639,26 @@ function skipAnsi(text: string, from: number): number {
  *  the wrapper (drop the opening codes); unclosed, the wrapper EXTENDS over the
  *  content (keep them, or it renders default-fg with a dangling reset). Only a
  *  literal full reset is consumed, never another code. */
+const SGR_RESET_AT = /\u001b\[(?:0*|22|39)m/y;
+
+function consumeResetAt(text: string, from: number): number {
+  SGR_RESET_AT.lastIndex = from;
+  const m = SGR_RESET_AT.exec(text);
+  return m ? from + m[0].length : -1;
+}
+
 export function stripStatusPrefix(text: string): string {
   const j0 = skipAnsi(text, 0);
   if (text[j0] !== "\u00b7") return text;
   const opening = text.slice(0, j0);
   let j = j0 + 1;
   let resetConsumed = false;
-  if (text.startsWith("\u001b[0m", j)) { j += 4; resetConsumed = true; }
+  const afterDot = consumeResetAt(text, j);
+  if (afterDot !== -1) { j = afterDot; resetConsumed = true; }
   j = skipAnsi(text, j);
   if (text[j] === " ") j += 1;
-  if (text.startsWith("\u001b[0m", j)) { j += 4; resetConsumed = true; }
+  const afterSpace = consumeResetAt(text, j);
+  if (afterSpace !== -1) { j = afterSpace; resetConsumed = true; }
   return (resetConsumed ? "" : opening) + text.slice(j);
 }
 /** The shared footer row drops its own tail, so a status stays short. */

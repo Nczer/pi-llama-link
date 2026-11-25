@@ -258,18 +258,27 @@ export async function detectServer(server: ServerConfig): Promise<ServerKindInfo
   return info;
 }
 
-export function resolveLocalUrl(): string {
-  const envOverride = process.env.LLAMA_SERVER_URL;
-  const settings = loadSettings();
+export function normalizeServerUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+    if (u.username || u.password || u.search || u.hash) return undefined;
+    return u.toString().replace(/\/+$/, "");
+  } catch {
+    return undefined;
+  }
+}
 
-  return (envOverride || settings.serverUrl || "http://127.0.0.1:9931").replace(/\/+$/, "");
+export function resolveLocalUrl(): string {
+  const envOverride = normalizeServerUrl(process.env.LLAMA_SERVER_URL);
+  const settings = loadSettings();
+  return envOverride || normalizeServerUrl(settings.serverUrl) || "http://127.0.0.1:9931";
 }
 
 export function resolveSecondaryUrl(): string | undefined {
   const settings = loadSettings();
-  const raw = settings.secondaryUrl;
-  if (!raw) return undefined;
-  return raw.replace(/\/+$/, "");
+  return normalizeServerUrl(settings.secondaryUrl);
 }
 
 export function resolveServers(): ServerConfig[] {
@@ -322,12 +331,9 @@ function resolveApiKeyFromDisk(serverId: string): string {
 }
 
 export function resolveApiKey(serverId: string): string {
-  if (apiKeyCache.has(serverId)) {
-    return apiKeyCache.get(serverId)!;
-  }
-  const key = resolveApiKeyFromDisk(serverId);
-  apiKeyCache.set(serverId, key);
-  return key;
+  // Delegate directly to readAuthJson() which already caches on (ino, mtimeMs, size),
+  // so an auth.json fix works on the very next command without restarting the session.
+  return resolveApiKeyFromDisk(serverId);
 }
 
 /**
@@ -711,7 +717,11 @@ export async function* parseSseStream(response: Response): AsyncGenerator<string
       const { done, value } = await reader.read();
       if (done) break;
 
-      buffer += decoder.decode(value, { stream: true });
+      // Normalize the ACCUMULATED buffer, not the chunk: an SSE server may use
+      // CRLF, and the \r\n pair can straddle a chunk boundary, which a
+      // per-chunk replace would miss (the event is then held until the stream
+      // closes). Buffer stays small — complete events are popped each turn.
+      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
       const parts = buffer.split("\n\n");
       buffer = parts.pop() || "";
 

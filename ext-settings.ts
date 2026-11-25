@@ -110,6 +110,7 @@ export function mergeSettings(
 // ── settings-ext.json: cached read, atomic whole-file write ────────────────
 
 interface ExtCacheEntry {
+  ino: number;
   mtimeMs: number;
   size: number;
   data: Record<string, unknown>;
@@ -140,10 +141,12 @@ function readWholeCached(filePath: string): {
   data: Record<string, unknown>;
   corruptUnbacked: boolean;
 } {
+  let ino: number;
   let mtimeMs: number;
   let size: number;
   try {
     const st = fs.statSync(filePath);
+    ino = st.ino;
     mtimeMs = st.mtimeMs;
     size = st.size;
   } catch {
@@ -153,8 +156,8 @@ function readWholeCached(filePath: string): {
   }
 
   const hit = extCache.get(filePath);
-  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
-    return { data: hit.data, corruptUnbacked: hit.corruptUnbacked };
+  if (hit && hit.ino === ino && hit.mtimeMs === mtimeMs && hit.size === size) {
+    return { data: structuredClone(hit.data), corruptUnbacked: hit.corruptUnbacked };
   }
 
   let data: Record<string, unknown> = {};
@@ -167,7 +170,7 @@ function readWholeCached(filePath: string): {
     corruptUnbacked = !backupCorrupt(filePath);
   }
 
-  extCache.set(filePath, { mtimeMs, size, data, corruptUnbacked });
+  extCache.set(filePath, { ino, mtimeMs, size, data: structuredClone(data), corruptUnbacked });
   return { data, corruptUnbacked };
 }
 
@@ -176,9 +179,10 @@ function writeWhole(filePath: string, file: Record<string, unknown>): void {
   try {
     const st = fs.statSync(filePath);
     extCache.set(filePath, {
+      ino: st.ino,
       mtimeMs: st.mtimeMs,
       size: st.size,
-      data: file,
+      data: structuredClone(file),
       corruptUnbacked: false,
     });
   } catch {
@@ -340,7 +344,9 @@ export function readPiCompactionSettings(
   const global = comp(globalPath);
   const project = comp(path.join(cwd, ".pi", "settings.json"));
   const num = (p: Record<string, unknown>, k: string): number | undefined =>
-    typeof p[k] === "number" ? (p[k] as number) : undefined;
+    typeof p[k] === "number" && Number.isFinite(p[k]) && (p[k] as number) >= 0
+      ? (p[k] as number)
+      : undefined;
   const bool = (p: Record<string, unknown>, k: string): boolean | undefined =>
     typeof p[k] === "boolean" ? (p[k] as boolean) : undefined;
   return {
