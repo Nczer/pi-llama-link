@@ -138,12 +138,51 @@ const RESET = "\u001b[0m";
 /** The SGR codes still open at the end of `text` (a full reset — `0m`, `m` —
  *  clears them). Concatenated in order, so they can be replayed verbatim. */
 function openSgr(text: string): string {
-  let open = "";
-  for (const m of text.matchAll(/\u001b\[[0-9;]*m/g)) {
-    if (/^\u001b\[0*m$/.test(m[0])) open = "";
-    else open += m[0];
+  let fg = "";
+  let bg = "";
+  let intensity = "";
+  let other: string[] = [];
+  for (const m of text.matchAll(/\u001b\[([0-9;]*)m/g)) {
+    const raw = m[1] ?? "";
+    const parts = raw === "" ? [0] : raw.split(";").map((s) => (s === "" ? 0 : Number(s)));
+    for (let i = 0; i < parts.length; i++) {
+      const code = parts[i]!;
+      if (code === 0) {
+        fg = "";
+        bg = "";
+        intensity = "";
+        other = [];
+      } else if (code === 39) {
+        fg = "";
+      } else if (code === 49) {
+        bg = "";
+      } else if (code === 22) {
+        intensity = "";
+      } else if (code === 1 || code === 2) {
+        intensity = `\u001b[${code}m`;
+      } else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) {
+        fg = `\u001b[${code}m`;
+      } else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
+        bg = `\u001b[${code}m`;
+      } else if (code === 38 || code === 48) {
+        const mode = parts[i + 1];
+        if (mode === 5 && i + 2 < parts.length) {
+          const seq = `\u001b[${code};5;${parts[i + 2]}m`;
+          if (code === 38) fg = seq;
+          else bg = seq;
+          i += 2;
+        } else if (mode === 2 && i + 4 < parts.length) {
+          const seq = `\u001b[${code};2;${parts[i + 2]};${parts[i + 3]};${parts[i + 4]}m`;
+          if (code === 38) fg = seq;
+          else bg = seq;
+          i += 4;
+        }
+      } else {
+        other.push(`\u001b[${code}m`);
+      }
+    }
   }
-  return open;
+  return intensity + fg + bg + other.join("");
 }
 
 function carryStyle(rows: string[]): string[] {
@@ -199,12 +238,13 @@ export function pressureRole(pct: number, { calmPct = 60, warnPct = 90, overPct 
 export function bar(theme: Theme, pct: number, width: number, thresholds: PressureThresholds = {}): string {
   const track = width - 2; // the brackets
   if (track < 1) return ""; // no room for a bar: render nothing rather than a lie
+  const safePct = Number.isFinite(pct) ? Math.max(0, pct) : 0;
   // A store with content must not read empty: on a short track any non-zero
   // usage gets at least one filled cell.
-  const filled = Math.max(pct > 0 ? 1 : 0, Math.min(track, Math.round((pct / 100) * track)));
+  const filled = Math.max(safePct > 0 ? 1 : 0, Math.min(track, Math.round((safePct / 100) * track)));
   return (
     theme.fg("dim", "[") +
-    theme.fg(pressureRole(pct, thresholds), "\u2588".repeat(filled)) +
+    theme.fg(pressureRole(safePct, thresholds), "\u2588".repeat(filled)) +
     theme.fg("dim", "\u2591".repeat(track - filled) + "]")
   );
 }
@@ -291,7 +331,8 @@ export function layoutTable(spec: TableSpec, width: number): TableLayout {
     }
     const slack = width - fixedTotal - COLUMN_GAP * Math.max(0, keep.length - 1);
     const each = flexes.length ? Math.floor(slack / flexes.length) : 0;
-    const fits = !flexes.length || each >= (cols[flexes[0]!]!.min ?? FLEX_MIN);
+    const minFlex = flexes.reduce((m, i) => Math.max(m, cols[i]!.min ?? FLEX_MIN), 0);
+    const fits = !flexes.length || each >= minFlex;
     if (fits) {
       for (const i of flexes) widths.set(i, Math.max(1, each));
       return { keep, widths, dropped };

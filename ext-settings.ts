@@ -149,10 +149,12 @@ function readWholeCached(filePath: string): {
     ino = st.ino;
     mtimeMs = st.mtimeMs;
     size = st.size;
-  } catch {
-    // No file is a normal state — an empty namespace, nothing to back up.
+  } catch (err) {
+    // Only ENOENT means the file does not exist yet. Other errors (e.g. EACCES)
+    // must not be treated as an empty writable file.
     extCache.delete(filePath);
-    return { data: {}, corruptUnbacked: false };
+    const isMissing = (err as NodeJS.ErrnoException)?.code === "ENOENT";
+    return { data: {}, corruptUnbacked: !isMissing };
   }
 
   const hit = extCache.get(filePath);
@@ -278,6 +280,7 @@ export const PI_COMPACTION_DEFAULTS: PiCompactionSettings = {
 
 interface PiSettingsCacheEntry {
   checkedAt: number;
+  ino: number;
   mtimeMs: number;
   size: number;
   value: Record<string, unknown> | null;
@@ -286,7 +289,7 @@ interface PiSettingsCacheEntry {
 const piSettingsCache = new Map<string, PiSettingsCacheEntry>();
 
 /**
- * Read a JSON settings file, cached on (mtime, size) with a TTL and a negative
+ * Read a JSON settings file, cached on (ino, mtime, size) with a TTL and a negative
  * entry for a missing or unreadable file: a footer frame that runs ten times a
  * second pays neither the stat nor the ENOENT error stack.
  */
@@ -294,24 +297,28 @@ export function readPiSettingsJson(
   filePath: string,
   ttlMs = 1500,
 ): Record<string, unknown> | null {
-  const now = Date.now();
+  const now = performance.now();
   const hit = piSettingsCache.get(filePath);
-  if (hit && ttlMs > 0 && now - hit.checkedAt < ttlMs) return hit.value;
+  if (hit && ttlMs > 0 && now - hit.checkedAt < ttlMs) {
+    return hit.value ? structuredClone(hit.value) : null;
+  }
 
+  let ino: number;
   let mtimeMs: number;
   let size: number;
   try {
     const st = fs.statSync(filePath);
+    ino = st.ino;
     mtimeMs = st.mtimeMs;
     size = st.size;
   } catch {
-    piSettingsCache.set(filePath, { checkedAt: now, mtimeMs: -1, size: -1, value: null });
+    piSettingsCache.set(filePath, { checkedAt: now, ino: -1, mtimeMs: -1, size: -1, value: null });
     return null;
   }
 
-  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
+  if (hit && hit.ino === ino && hit.mtimeMs === mtimeMs && hit.size === size) {
     hit.checkedAt = now; // within TTL from now on, without another stat
-    return hit.value;
+    return hit.value ? structuredClone(hit.value) : null;
   }
 
   let value: Record<string, unknown> | null = null;
@@ -321,7 +328,13 @@ export function readPiSettingsJson(
   } catch {
     /* an unreadable settings file answers with the defaults, not an error */
   }
-  piSettingsCache.set(filePath, { checkedAt: now, mtimeMs, size, value });
+  piSettingsCache.set(filePath, {
+    checkedAt: now,
+    ino,
+    mtimeMs,
+    size,
+    value: value ? structuredClone(value) : null,
+  });
   return value;
 }
 
