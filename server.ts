@@ -12,7 +12,7 @@
  */
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import { loadExtSettings, agentDir, readPiSettingsJson, SETTINGS_PATH } from "./ext-settings";
+import { loadExtSettings, agentDir, readPiSettingsJson, settingsExtPath } from "./ext-settings";
 
 // ── Constants ───────────────────────────────────────────────────────────
 
@@ -24,7 +24,7 @@ export const API_KEY_PLACEHOLDER = "sk-placeholder";
 // Slot ids, not engine names: what persists across a config edit is the
 // endpoint, not the stack serving it (llama-server, Strata, …).
 export const PROVIDER_IDS = ["local-1", "local-2"];
-const apiKeyCache = new Map<string, string>();
+
 const kindCache = new Map<string, ServerKindInfo>();
 const RPC_TIMEOUT = 2000; // 2s timeout for all server requests
 export const PROPS_TIMEOUT_MS = 120_000; // 2min timeout for /props (model loading can be slow)
@@ -196,8 +196,8 @@ let cachedSettingsStamp: string | undefined;
  */
 function settingsStamp(): string {
   try {
-    const st = statSync(SETTINGS_PATH);
-    return `${st.mtimeMs}:${st.size}`;
+    const st = statSync(settingsExtPath());
+    return `${st.ino}:${st.mtimeMs}:${st.size}`;
   } catch {
     return "absent"; // no file yet: defaults, and the loader materializes one
   }
@@ -226,7 +226,6 @@ export function resetKindCache(): void {
 export function clearCaches(): void {
   cachedSettings = undefined;
   cachedSettingsStamp = undefined;
-  apiKeyCache.clear();
   kindCache.clear();
 }
 

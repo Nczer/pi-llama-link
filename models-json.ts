@@ -12,20 +12,24 @@ import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { agentDir } from "./ext-settings";
 
-export const MODELS_JSON = join(agentDir(), "models.json");
+function modelsJsonPath(): string {
+  return join(agentDir(), "models.json");
+}
+
+export const MODELS_JSON = modelsJsonPath();
 
 export interface ModelsJson {
   providers: Record<string, any>;
 }
 
 /**
- * pi tolerates // comments and trailing commas in models.json
+ * pi tolerates // comments, block comments, and trailing commas in models.json
  * (coding-agent src/utils/json.ts stripJsonComments + stripBom); the same
  * tolerance is needed here or a commented file reads as empty.
  */
 function stripJsonComments(text: string): string {
   return text
-    .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, (m) => (m[0] === '"' ? m : ""))
+    .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '"' ? m : ""))
     .replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (m, tail) => tail ?? (m[0] === '"' ? m : ""));
 }
 
@@ -39,9 +43,13 @@ function stripBom(text: string): string {
  * only, and an unparsable one is one pi cannot read either.
  */
 export function readModelsJson(): ModelsJson {
-  if (existsSync(MODELS_JSON)) {
+  const filePath = modelsJsonPath();
+  if (existsSync(filePath)) {
     try {
-      return JSON.parse(stripJsonComments(stripBom(readFileSync(MODELS_JSON, "utf-8"))));
+      const parsed = JSON.parse(stripJsonComments(stripBom(readFileSync(filePath, "utf-8"))));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return { providers: {}, ...parsed };
+      }
     } catch {}
   }
   return { providers: {} };

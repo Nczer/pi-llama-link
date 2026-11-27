@@ -24,7 +24,9 @@ import {
 import { atomicWrite, agentDir } from "./ext-settings";
 import { serverSamplingDefaults, type SamplingMap, type Tuning } from "./sampling";
 
-const METADATA_JSON = join(agentDir(), "llama-metadata.json");
+function metadataJsonPath(): string {
+  return join(agentDir(), "llama-metadata.json");
+}
 
 // ── Types ───────────────────────────────────────────────────────────────
 
@@ -86,8 +88,9 @@ export function loadMetadataOverlay(): ModelMetadata {
   if (pendingMetadataStr !== null) {
     try { return JSON.parse(pendingMetadataStr); } catch {}
   }
-  if (existsSync(METADATA_JSON)) {
-    try { return JSON.parse(readFileSync(METADATA_JSON, "utf-8")); } catch {}
+  const filePath = metadataJsonPath();
+  if (existsSync(filePath)) {
+    try { return JSON.parse(readFileSync(filePath, "utf-8")); } catch {}
   }
   return {};
 }
@@ -102,7 +105,7 @@ export function loadMetadataOverlay(): ModelMetadata {
 function writeOverlayNow(): string | null {
   if (pendingMetadataStr === null) return null;
   try {
-    atomicWrite(METADATA_JSON, pendingMetadataStr);
+    atomicWrite(metadataJsonPath(), pendingMetadataStr);
   } catch (err) {
     overlayWriteError = err instanceof Error ? err.message : String(err);
     return overlayWriteError;
