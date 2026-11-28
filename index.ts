@@ -869,7 +869,7 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
           SAMPLING_HINTS[key],
         ),
       );
-      if (raw === undefined) break; // Esc: back to the key list
+      if (raw === undefined) continue; // Esc: back to the key list
 
       let value: number | undefined;
       if (raw.trim()) {
@@ -905,8 +905,6 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
         continue;
       }
       dirty = true;
-      // A fully cleared record leaves nothing to store
-      if (Object.keys(entry).length === 0) delete overlay[providerId][modelId];
       // The next iteration recomputes from the in-memory overlay, so the list
       // shows the new value
       ctx.ui.notify(
@@ -919,6 +917,9 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
   }
 
   if (!dirty) return;
+  // Prune once on exit (never mid-loop, which would detach `entry` and lose later edits)
+  if (Object.keys(entry).length === 0) delete overlay[providerId][modelId];
+  if (Object.keys(overlay[providerId]).length === 0) delete overlay[providerId];
   saveMetadataOverlay(overlay);
   if (modelId !== current.id) {
     ctx.ui.notify(`sampling tuned for ${modelId} — applies when you switch to it`, "info");
