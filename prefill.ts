@@ -164,6 +164,7 @@ let ctx: unknown = null;
 /** Fresh state for every provider request (own or not) — a cloud request
  *  must never inherit a previous request's state. */
 export function startPrefillWatch(g: PrefillGlue, c: unknown): void {
+  settlePrefill();
   state = freshPrefillState();
   glue = g;
   ctx = c;

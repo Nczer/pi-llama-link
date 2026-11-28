@@ -10,6 +10,9 @@ import {
   handleChunk,
   formatPrefill,
   fmt,
+  startPrefillWatch,
+  onPrefillChunk,
+  stopPrefillWatch,
   SIGNIFICANT_TOKENS,
   SIGNIFICANT_MS,
 } from "../prefill";
@@ -140,5 +143,21 @@ describe("fmt", () => {
     expect(fmt(999)).toBe("999");
     expect(fmt(1410)).toBe("1.4k");
     expect(fmt(27300)).toBe("27.3k");
+  });
+});
+
+describe("startPrefillWatch", () => {
+  it("clears a previously rendered prefill status before starting a new watch", () => {
+    const updates: Array<string | undefined> = [];
+    const glue = {
+      getTheme: () => ({ fg: (_c: string, s: string) => s }),
+      set: (_ctx: unknown, text: string | undefined) => { updates.push(text); },
+    };
+    startPrefillWatch(glue, {});
+    onPrefillChunk(progress(500, SIGNIFICANT_TOKENS + 100, 10));
+    expect(updates[updates.length - 1]).toContain("Prefill");
+    startPrefillWatch(glue, {});
+    expect(updates[updates.length - 1]).toBeUndefined();
+    stopPrefillWatch();
   });
 });
