@@ -177,6 +177,9 @@ function openSgr(text: string): string {
           else bg = seq;
           i += 4;
         }
+      } else if (code === 23 || code === 24 || code === 27 || code === 29) {
+        const openCode = code === 23 ? 3 : code === 24 ? 4 : code === 27 ? 7 : 9;
+        other = other.filter((seq) => seq !== `\u001b[${openCode}m`);
       } else {
         other.push(`\u001b[${code}m`);
       }
@@ -758,17 +761,21 @@ export function statusRow(key: string, defaults: StatusOpts = {}): StatusRowHand
   const paint = (ctx: ExtensionContext | undefined): void => {
     const ui = liveUI(ctx);
     if (!ui) return;
-    const theme = ui.theme;
-    for (const part of parts.values()) {
-      if (part.text === null) continue;
-      const tone = part.tone ?? defaults.tone ?? "dim";
-      const budget = part.maxCells ?? defaults.maxCells ?? STATUS_MAX_CELLS;
-      const text = truncateToWidth(part.text, budget, ELLIPSIS, false);
-      // pi-footer drops this dot with stripStatusPrefix() when it joins the row.
-      ui.setStatus(key, `${statusPrefix(theme)}${theme.fg(tone, text)}`);
-      return;
+    try {
+      const theme = ui.theme;
+      for (const part of parts.values()) {
+        if (part.text === null) continue;
+        const tone = part.tone ?? defaults.tone ?? "dim";
+        const budget = part.maxCells ?? defaults.maxCells ?? STATUS_MAX_CELLS;
+        const text = truncateToWidth(part.text, budget, ELLIPSIS, false);
+        // pi-footer drops this dot with stripStatusPrefix() when it joins the row.
+        ui.setStatus(key, `${statusPrefix(theme)}${theme.fg(tone, text)}`);
+        return;
+      }
+      ui.setStatus(key, undefined);
+    } catch {
+      /* ctx was invalidated between liveUI() and setStatus() */
     }
-    ui.setStatus(key, undefined);
   };
 
   return {
