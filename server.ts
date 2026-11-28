@@ -467,6 +467,8 @@ export function parsePrometheusMetrics(text: string): MetricsData {
     if (trimmed.startsWith("#") || !trimmed) continue;
     for (const [name, key] of Object.entries(map)) {
       if (trimmed.startsWith(name)) {
+        const next = trimmed[name.length];
+        if (next !== " " && next !== "{" && next !== "\t") continue;
         const lastSpace = trimmed.lastIndexOf(" ");
         const value = parseFloat(trimmed.slice(lastSpace + 1));
         if (!isNaN(value)) {
