@@ -401,6 +401,21 @@ describe("fetchVram", () => {
     }
   });
 
+  it("the llama.cpp fork reports the card total in gpus[].vram_total_bytes", async () => {
+    const { srv, url } = await startFake("fork-vram-total", {
+      "/v1/status": (_r, res) =>
+        json(res, 200, {
+          vram: vramFigures,
+          gpus: [{ index: 0, name: "NVIDIA GeForce RTX 4090", vram_total_bytes: 24564 * 1_048_576 }],
+        }),
+    });
+    try {
+      expect(await server.readVram(cfg("fork-vram-total", url))).toEqual({ figures: vramFigures, totalMib: 24564 });
+    } finally {
+      await closeServer(srv);
+    }
+  });
+
   it("no vram block (engine down, or no such route) → null", async () => {
     const { srv, url } = await startFake("strata-vram-absent", {
       "/v1/status": (_r, res) => json(res, 200, { loaded: false, vram: { elastic: true } }),
@@ -566,38 +581,40 @@ describe("fetchBuild", () => {
 const llama = { id: "local-1", name: "Local 1 (127.0.0.1:9931)", url: "http://127.0.0.1:9931" };
 const strata = { id: "local-2", name: "Local 2 (127.0.0.1:8080)", url: "http://127.0.0.1:8080" };
 const strata2 = { id: "local-3", name: "Local 3 (127.0.0.1:8090)", url: "http://127.0.0.1:8090" };
-const LLAMA = { kind: "llama-cpp" as const, reachable: true };
-const STRATA = { kind: "strata" as const, reachable: true };
+// The knob is a capability, not an identity: true where /v1/status gave VRAM figures
+// (Strata, or a llama.cpp build with the elastic-VRAM endpoints), false where it gave none.
+const NO_KNOB = false;
+const KNOB = true;
 
 describe("pickVramTarget", () => {
-  it("pi runs on the Strata server → that server, and only it", () => {
-    expect(server.pickVramTarget([llama, strata], [LLAMA, STRATA], "local-2")).toEqual({ target: strata });
+  it("pi runs on the server with the knob → that server, and only it", () => {
+    expect(server.pickVramTarget([llama, strata], [NO_KNOB, KNOB], "local-2")).toEqual({ target: strata });
   });
 
-  it("pi runs on llama.cpp → refuse: the knob is not there to reach past to the other engine", () => {
-    expect(server.pickVramTarget([llama, strata], [LLAMA, STRATA], "local-1")).toEqual({
-      why: "current-server-unsupported", current: llama, kind: "llama-cpp", strata: [strata],
+  it("pi runs on a server without the knob → refuse: the knob is not there to reach past to another", () => {
+    expect(server.pickVramTarget([llama, strata], [NO_KNOB, KNOB], "local-1")).toEqual({
+      why: "current-server-unsupported", current: llama, capable: [strata],
     });
   });
 
-  it("llama.cpp only → the same refusal, with no alternative to name", () => {
-    expect(server.pickVramTarget([llama], [LLAMA], "local-1")).toEqual({
-      why: "current-server-unsupported", current: llama, kind: "llama-cpp", strata: [],
+  it("no knob anywhere → the same refusal, with no alternative to name", () => {
+    expect(server.pickVramTarget([llama], [NO_KNOB], "local-1")).toEqual({
+      why: "current-server-unsupported", current: llama, capable: [],
     });
   });
 
-  it("pi runs on no configured server (a cloud model): a lone Strata server stands in", () => {
-    expect(server.pickVramTarget([llama, strata], [LLAMA, STRATA], "anthropic")).toEqual({ target: strata });
-    expect(server.pickVramTarget([llama, strata], [LLAMA, STRATA], undefined)).toEqual({ target: strata });
+  it("pi runs on no configured server (a cloud model): a lone knobbed server stands in", () => {
+    expect(server.pickVramTarget([llama, strata], [NO_KNOB, KNOB], "anthropic")).toEqual({ target: strata });
+    expect(server.pickVramTarget([llama, strata], [NO_KNOB, KNOB], undefined)).toEqual({ target: strata });
   });
 
-  it("several Strata servers and pi runs on neither → ask, never guess", () => {
-    expect(server.pickVramTarget([strata, strata2], [STRATA, STRATA], "anthropic")).toEqual({
-      why: "ambiguous", strata: [strata, strata2],
+  it("several knobbed servers and pi runs on neither → ask, never guess", () => {
+    expect(server.pickVramTarget([strata, strata2], [KNOB, KNOB], "anthropic")).toEqual({
+      why: "ambiguous", capable: [strata, strata2],
     });
   });
 
-  it("nothing configured → no-strata, saying how many servers there are", () => {
-    expect(server.pickVramTarget([], [], "anthropic")).toEqual({ why: "no-strata", servers: 0 });
+  it("nothing configured → none, saying how many servers there are", () => {
+    expect(server.pickVramTarget([], [], "anthropic")).toEqual({ why: "none", servers: 0 });
   });
 });

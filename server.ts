@@ -532,9 +532,9 @@ export async function unloadModelOnServer(server: ServerConfig, modelId: string)
 
 // ── Strata VRAM sharing (POST /v1/vram) ─────────────────────────────────
 
-/** What a Strata engine keeps free for other GPU programs, and what its expert
- *  cache has left itself. Absent from a llama.cpp server and from Strata started
- *  without --vram-elastic. */
+/** What an engine keeps free for other GPU programs, and what its expert cache
+ *  has left itself. Absent from a server without the knob: vanilla llama.cpp
+ *  (no /v1/status at all), or a stack started without --vram-elastic. */
 export interface VramStatus {
   reserve_mib: number | null;
   status?: string;                 // "ok", or "not loaded" (the engine is down: nothing resized yet)
@@ -549,8 +549,8 @@ export interface VramStatus {
 }
 
 /** One GET /v1/status read, no engine process touched: the engine's VRAM figures plus what the card totals.
- * `figures` is null when there are none to give: a llama.cpp server, Strata without --vram-elastic, or an
- * engine that is not running (its block then carries only "elastic"). */
+ * `figures` is null when there are none to give: a server without the route (vanilla llama.cpp), a stack
+ * without --vram-elastic, or an engine that is not running (its block then carries only "elastic"). */
 export interface VramView {
   figures: VramStatus | null;
   totalMib: number | null;
@@ -561,11 +561,20 @@ export async function readVram(server: ServerConfig): Promise<VramView> {
     const st = await rpc<{
       vram?: VramStatus;
       machine?: { gpu?: { total_mib?: number | null } | null } | null;
+      gpus?: { vram_total_bytes?: number | null }[] | null;
     }>(server, "/v1/status");
     const v = st.vram;
+    // The card total: Strata reports MiB under machine.gpu; the llama.cpp fork reports bytes per GPU
+    // under gpus[] (the menu's fractions read one card — multi-GPU reserves are per-device there).
+    const totalMib =
+      typeof st.machine?.gpu?.total_mib === "number"
+        ? st.machine.gpu.total_mib
+        : typeof st.gpus?.[0]?.vram_total_bytes === "number"
+          ? Math.round(st.gpus[0].vram_total_bytes / 1_048_576)
+          : null;
     return {
       figures: v && (typeof v.reserve_mib !== "undefined" || typeof v.expert_slots === "number") ? v : null,
-      totalMib: typeof st.machine?.gpu?.total_mib === "number" ? st.machine.gpu.total_mib : null,
+      totalMib,
     };
   } catch {
     return { figures: null, totalMib: null };
@@ -608,32 +617,35 @@ export function vramChoices(figures: VramStatus | null, totalMib: number | null)
  *  the words go in `index.ts`. */
 export type VramTargetOutcome =
   | { target: ServerConfig }
-  /** Pi runs on a configured server that has no such knob (`kind` says what it is). */
-  | { why: "current-server-unsupported"; current: ServerConfig; kind: ServerKind; strata: ServerConfig[] }
+  /** Pi runs on a configured server that has no such knob. */
+  | { why: "current-server-unsupported"; current: ServerConfig; capable: ServerConfig[] }
   /** No configured server shares VRAM (`servers`: how many are configured). */
-  | { why: "no-strata"; servers: number }
-  /** Several Strata servers, and pi runs on neither. */
-  | { why: "ambiguous"; strata: ServerConfig[] };
+  | { why: "none"; servers: number }
+  /** Several servers share VRAM, and pi runs on none of them. */
+  | { why: "ambiguous"; capable: ServerConfig[] };
 
-/** The knob belongs to the engine pi runs on: `kinds` runs parallel to `servers`
- *  (both from `resolveServers()` + `detectServer()`). A server without the knob
- *  refuses rather than reaching past it into another server's engine; only when pi
- *  runs on no configured local server (a cloud model, or none) does a lone Strata
- *  server stand in. `providerId` is pi's current model's provider. */
+/** The knob belongs to the engine pi runs on: `knobs` runs parallel to `servers`
+ *  — true where the server answered /v1/status with VRAM figures (Strata, or a
+ *  llama.cpp build with the elastic-VRAM endpoints), false where it gave none.
+ *  Capability, not identity: the fork answers exactly like Strata. A server
+ *  without the knob refuses rather than reaching past it into another server's
+ *  engine; only when pi runs on no configured local server (a cloud model, or
+ *  none) does a lone knobbed server stand in. `providerId` is pi's current
+ *  model's provider. */
 export function pickVramTarget(
   servers: ServerConfig[],
-  kinds: ServerKindInfo[],
+  knobs: boolean[],
   providerId?: string,
 ): VramTargetOutcome {
-  const strata = servers.filter((_s, i) => kinds[i].kind === "strata");
+  const capable = servers.filter((_s, i) => knobs[i]);
   const current = servers.findIndex((s) => s.id === providerId);
   if (current >= 0) {
-    if (kinds[current].kind === "strata") return { target: servers[current] };
-    return { why: "current-server-unsupported", current: servers[current], kind: kinds[current].kind, strata };
+    if (knobs[current]) return { target: servers[current] };
+    return { why: "current-server-unsupported", current: servers[current], capable };
   }
-  if (strata.length === 0) return { why: "no-strata", servers: servers.length };
-  if (strata.length === 1) return { target: strata[0] };
-  return { why: "ambiguous", strata };
+  if (capable.length === 0) return { why: "none", servers: servers.length };
+  if (capable.length === 1) return { target: capable[0] };
+  return { why: "ambiguous", capable };
 }
 
 /** Move the reserve now (the expert cache shrinks or grows within ~100 ms). `mib` null:

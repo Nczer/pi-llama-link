@@ -18,7 +18,7 @@ Requires Pi ≥ 0.81.0 (`registerNativeProvider`, first tag v0.81.0).
 | `/llama-load` | Open model picker to load a model (router mode); Pi's current model switches to it |
 | `/llama-load <id>` | Load a specific model by ID (router mode); Pi's current model switches to it |
 | `/llama-sampling` | Tune generation sampling per thinking level (stored in `llama-metadata.json`, applied to the session) |
-| `/llama-vram` | Menu: the VRAM buffer the Strata server pi runs on holds back for other GPU programs, and how much of its expert arena is mapped |
+| `/llama-vram` | Menu: the VRAM buffer the server pi runs on holds back for other GPU programs, and how much of its expert arena is mapped |
 | `/llama-vram <mib>` | Set that many MiB as the buffer (`off` = no buffer, `default` = give back what the config asks) |
 | `/llama-version` | Overlay: what each configured server reports about its own build, one row per server (llama.cpp `b11717-848bbda90`, Strata `Strata 0.1.49.2`) |
 
@@ -252,14 +252,16 @@ persisted `/props` metadata.
 - **llama-server**: unset keys keep the startup config; `temperature 0` is greedy (`tools/server/server-schema.cpp:118`). Per-model startup values are reported as `/props` `default_generation_settings.params` (`tools/server/server-context.cpp:4604`), fetched by the lazy discovery as `/props?model=<id>&autoload=false` and persisted in `llama-metadata.json`. A model that has never answered `/props` shows `server values unknown`.
 - **Strata**: an absent `temperature` is greedy and `temperature=0` is not forwarded (`Strata/serve/server.py:300-301`); the sampled path takes `top_k` 1..64 (`serve/server.py:2755-2757`).
 
-## Sharing VRAM with other programs (Strata)
+## Sharing VRAM with other programs (Strata and elastic-VRAM llama.cpp builds)
 
-`/llama-vram` moves — while the engine runs — the VRAM buffer Strata holds back for other GPU programs (a 3D app, a game,
-another model). The expert cache shrinks or grows in ~100 ms: nothing reloads, and a request that is running finishes
-first. It acts on the server pi's current model runs on; a server without the knob refuses (see the caveats).
+`/llama-vram` moves — while the engine runs — the VRAM buffer the engine holds back for other GPU programs (a 3D app, a
+game, another model). The expert cache shrinks or grows in ~100 ms: nothing reloads, and a request that is running
+finishes first. It acts on the server pi's current model runs on; a server without the knob refuses (see the caveats).
+The knob is detected by capability, not identity: Strata and the llama.cpp fork with the elastic-VRAM patches answer
+the same `/v1/status` / `/v1/vram` protocol, and a server that gives no figures simply has no knob.
 
 The cache's figures come in a pair: what the engine has mapped now, and the arena it allocated at load
-(`expert_slots`/`expert_slots_full`, `expert_cache_mib`/`expert_cache_full_mib` — Strata's names). Equal figures are the
+(`expert_slots`/`expert_slots_full`, `expert_cache_mib`/`expert_cache_full_mib` — the names both stacks speak). Equal figures are the
 untouched state: the whole arena is in VRAM, so every expert answers from there. A buffer unmaps the tail of the arena,
 and those experts are computed on the CPU instead — that gap is the speed price, not an error. The display follows the
 pair: equal figures print once (`expert cache 8037 slots, 15.2 GiB`), a hand-back prints them twice
@@ -268,9 +270,9 @@ pair: equal figures print once (`expert cache 8037 slots, 15.2 GiB`), a hand-bac
 Nothing unmaps the arena by itself: the cache does not evict, so unequal figures are never pressure. What moves it is a
 buffer set at launch (`--vram-reserve-mib`) or at runtime (`/llama-vram`), and Strata's vision encoder, which keeps
 `elastic_mib` (default 2048) free on top of the buffer while it runs — so an image can make the pair differ by itself,
-and it grows back when the encoder stops. Shrinking stops at a floor (128 slots plus the smallest prompt-path loan), so
-an ask larger than the card stops there with `vram_free_mib` short of the number; that answers as a plain 200, so the
-pair is how the miss is seen. Growing back is asked for, not waited for: `default` or a smaller number maps segments
+and it grows back when the encoder stops. Strata stops shrinking at a floor (128 slots plus the smallest prompt-path
+loan), so an ask larger than the card stops there with `vram_free_mib` short of the number; that answers as a plain
+200, so the pair is how the miss is seen. Growing back is asked for, not waited for: `default` or a smaller number maps segments
 back, and a server restart forgets the buffer and starts whole.
 
 | Argument | Effect |
@@ -280,7 +282,9 @@ back, and a server restart forgets the buffer and starts whole.
 | `off` | No buffer — the whole card goes back to inference |
 | `default` | Return to the buffer the engine started with: the `--vram-reserve-mib` it was launched with (Strata's own page writes that flag as its `vram_reserve_mib` setting) |
 
-The config side lives in Strata (`"vram_elastic": true` makes it possible; `--vram-reserve-mib <MiB>` in the run config's `args` is the buffer the engine starts with, and `0` means the whole card is inference's and the menu is how room gets handed over).
+The config side lives in the engine's startup: Strata takes `"vram_elastic": true` (its page writes the buffer as the
+`vram_reserve_mib` setting); the llama.cpp fork takes `--vram-elastic`, and `--vram-reserve-mib <MiB>` (in either stack)
+is the buffer the engine starts with — `0` means the whole card is inference's and the menu is how room gets handed over.
 The price is inference speed: on this box (iq3_s pack, RTX 4090) a 6144 MiB buffer decoded at 72-78 tok/s against
 99-131 tok/s with no buffer. `/llama-model` shows the same figures under the server, so the hand-back is visible.
 
@@ -317,7 +321,7 @@ Sections show:
 - **Active generation** (from `/slots`): active/total slots, tokens decoded, remaining
 - **Metrics** (from `/metrics`, requires `--metrics` flag): gen/prefill tok/s, queue depth
 - **Available models**: every registered model with its state mark — the ones the catalog filter hides are listed too, which is why the headline counts in memory and listed separately
-- **Shared VRAM** (Strata servers only, from `/v1/status`): the buffer held back for other GPU programs, how much of the expert arena is mapped (slots and GiB, once while it is whole), what the card has free now
+- **Shared VRAM** (servers with the knob, from `/v1/status`): the buffer held back for other GPU programs, how much of the expert arena is mapped (slots and GiB, once while it is whole), what the card has free now
 - **Sampling** (active model only): values in effect for the current thinking level — composed from the baked tuning and any hand-written `modelOverrides` — tuned or server-default, file reads only, no API call
 
 ## Gotchas
@@ -340,10 +344,10 @@ Sections show:
 - **Tuning lives in `llama-metadata.json`, not in `models.json`**: Pi owns `settings.json` and validates `models.json` with TypeBox (`model-config.ts`), and an unknown key there invalidates the whole file. llama-link therefore writes no `models.json` at all; `tuning` sits in the metadata file the extension already owns, and a hand-written `modelOverrides` (the sanctioned Pi escape hatch) still wins over it.
 - **Hand-written `modelOverrides` win**: Pi composes `models.json` `modelOverrides` over dynamic providers last, so an override for a tuned key shadows the tuning. `/llama-sampling` reports this instead of fighting it — removing the override key is what re-activates the tuning.
 - **Thinking level survives a live re-apply**: `pi.setModel` re-derives the level from settings (per-model default > global default > current session), so `reapplyModel` restores the session level explicitly afterwards.
-- **`/llama-vram` is Strata-only**: llama.cpp has no such route, and the command says so instead of targeting a slot that cannot share. It needs the engine started with `"vram_elastic": true`; without it the figures are missing, the menu offers no fractions, and the engine refuses the resize.
+- **`/llama-vram` is capability-gated, not identity-gated**: the server must answer `/v1/status` with VRAM figures — Strata with `"vram_elastic": true`, or the llama.cpp fork with `--vram-elastic`. Vanilla llama.cpp has no such route, and the command says so instead of targeting a slot that cannot share; without the startup flag the figures are missing, the menu offers no fractions, and the engine refuses the resize.
 - **A runtime buffer dies with the engine process**: `/llama-vram off` (or any number) lasts until the engine stops — a restart goes back to the engine's `--vram-reserve-mib`. `/llama-vram default` is how you get back to that buffer without restarting.
 - **An unloaded engine defers, it does not refuse**: `POST /v1/vram` answers `{"status": "not loaded", …}` and applies the reserve when the model loads again; the expert-cache figures come back with that load.
-- **`/llama-vram` belongs to the server pi runs on**: the knob lives in one engine, so `pickVramTarget` asks the server that owns pi's current model and refuses when that server has no knob — it never reaches past an unsupported llama.cpp server into another server's Strata engine. Only when pi runs on no configured server (a cloud model, or none) does a lone Strata server stand in; several Strata servers with pi on neither → it asks rather than guessing.
+- **`/llama-vram` belongs to the server pi runs on**: the knob lives in one engine, so `pickVramTarget` asks the server that owns pi's current model (by capability — does its `/v1/status` give figures?) and refuses when that server has no knob — it never reaches past a server without the knob into another's engine. Only when pi runs on no configured server (a cloud model, or none) does a lone knobbed server stand in; several with pi on neither → it asks rather than guessing.
 - **`/llama-version` reports the servers, never a binary on `$PATH`**: each row is what that server says about itself (`/props` `build_info`), so the figure belongs to the process answering, not to whatever `llama-server` the shell would launch. `/props?autoload=false` keeps the question from waking a router's model; a Strata engine that is unloaded 503s `/props`, so its `/v1/status` `engine` figure answers instead. A row that gets nothing says which case it is (`not answering` / `answers, reports no build`) — an old llama.cpp build has no `build_info` to give.
 
 ## Development

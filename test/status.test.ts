@@ -182,6 +182,36 @@ describe("statusReport", () => {
     }
   });
 
+  it("a llama.cpp fork with the elastic-VRAM endpoints gets the VRAM line too", async () => {
+    // The gate is the answer, not the identity: /health says llama.cpp, /v1/status gives figures.
+    const stub = http.createServer((req, res) => {
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/health") res.end(JSON.stringify({ status: "ok" }));
+      else if (req.url === "/models") res.end(JSON.stringify({ data: [] }));
+      else if (req.url === "/v1/status")
+        res.end(JSON.stringify({
+          vram: { reserve_mib: 6144, expert_slots: 3397, expert_slots_full: 8042, expert_cache_mib: 6656, expert_cache_full_mib: 15614, vram_free_mib: 7727, elastic: true },
+          gpus: [{ index: 0, name: "NVIDIA GeForce RTX 4090", vram_total_bytes: 24564 * 1_048_576 }],
+        }));
+      else { res.statusCode = 404; res.end(); }
+    });
+    await new Promise<void>((r) => stub.listen(0, "127.0.0.1", r));
+    try {
+      const r = await statusReport(theme, undefined, [
+        {
+          server: { id: "local-fork", name: "Fork", url: `http://127.0.0.1:${(stub.address() as any).port}` },
+          ready: true,
+          mode: "single",
+          models: [],
+        },
+      ]);
+      expect(rows(r)[0]).toBe("Fork \u00b7 llama.cpp");
+      expect(rows(r)[1]).toBe("  VRAM: 6144 MiB buffer \u00b7 expert cache 3397/8042 slots, 6.5/15.2 GiB \u00b7 7727 MiB free on the card");
+    } finally {
+      await new Promise<void>((r) => stub.close(() => r()));
+    }
+  });
+
   it("names the stack behind each endpoint in its section header", async () => {
     // /health is what tells the two apart: Strata names its configured model
     // there, llama-server answers {"status":"ok"}.

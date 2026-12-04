@@ -946,7 +946,7 @@ async function vramMenu(ctx: ExtensionCommandContext, target: ServerConfig): Pro
     const view = await readVram(target);
     const header = [
       `${EXT_LABEL} · ${target.name}`,
-      view.figures ? formatVram(view.figures) : `${target.name}: no VRAM figures — is it started with "vram_elastic": true?`,
+      view.figures ? formatVram(view.figures) : `${target.name}: no VRAM figures — is the engine started with --vram-elastic (or Strata's "vram_elastic": true)?`,
       "the move is live (the expert cache gives way in ~100 ms); it lasts until the engine process stops",
     ].join("\n");
     const choices = vramChoices(view.figures, view.totalMib);
@@ -976,7 +976,8 @@ async function vramMenu(ctx: ExtensionCommandContext, target: ServerConfig): Pro
   }
 }
 
-/** `/llama-vram` — the VRAM buffer a Strata engine holds for other GPU programs, live. */
+/** `/llama-vram` — the VRAM buffer the engine holds for other GPU programs, live (Strata, or a
+ *  llama.cpp build with the elastic-VRAM endpoints). */
 async function vramCommand(ctx: ExtensionCommandContext, arg: string): Promise<void> {
   const req = parseVramArg(arg);
   if (!req) {
@@ -984,20 +985,22 @@ async function vramCommand(ctx: ExtensionCommandContext, arg: string): Promise<v
     return;
   }
   const servers = resolveServers();
-  const kinds = await Promise.all(servers.map((s) => detectServer(s)));
-  const outcome = pickVramTarget(servers, kinds, (ctx.model as any)?.provider);
+  // The answer is the gate: a server that gives VRAM figures has the knob, one that
+  // gives none has not — capability, not which stack it claims to be.
+  const views = await Promise.all(servers.map((s) => readVram(s)));
+  const outcome = pickVramTarget(servers, views.map((v) => v.figures !== null), (ctx.model as any)?.provider);
   if (!("target" in outcome)) {
     const named = (list: ServerConfig[]) => list.map((s) => s.name).join(", ");
-    const noKnob = "only Strata shares VRAM with other programs \u2014 llama.cpp servers have no such knob";
+    const noKnob = "no server here shares VRAM with other programs \u2014 the knob lives on Strata and on elastic-VRAM llama.cpp builds";
     const switchFirst = (list: ServerConfig[]) =>
       `${named(list)} ${list.length === 1 ? "shares" : "share"} VRAM \u2014 switch to a model on ${list.length === 1 ? "it" : "one of them"} first`;
-    if (outcome.why === "no-strata") {
+    if (outcome.why === "none") {
       ctx.ui.notify(outcome.servers ? `${EXT_LABEL}: ${noKnob}` : `${EXT_LABEL}: no server configured`, "error");
     } else if (outcome.why === "ambiguous") {
-      ctx.ui.notify(`${EXT_LABEL}: ${named(outcome.strata)} serve Strata and pi runs on neither \u2014 switch to a model on one first`, "error");
+      ctx.ui.notify(`${EXT_LABEL}: ${named(outcome.capable)} share VRAM and pi runs on neither \u2014 switch to a model on one first`, "error");
     } else {
-      const alt = outcome.strata.length ? `; ${switchFirst(outcome.strata)}` : ` \u2014 ${noKnob}`;
-      ctx.ui.notify(`${EXT_LABEL}: pi runs on ${outcome.current.name}, which is ${kindLabel(outcome.kind)} \u2014 no VRAM knob there${alt}`, "error");
+      const alt = outcome.capable.length ? `; ${switchFirst(outcome.capable)}` : ` \u2014 ${noKnob}`;
+      ctx.ui.notify(`${EXT_LABEL}: pi runs on ${outcome.current.name}, which has no VRAM knob${alt}`, "error");
     }
     return;
   }
@@ -1008,7 +1011,7 @@ async function vramCommand(ctx: ExtensionCommandContext, arg: string): Promise<v
       return;
     }
     const v = await fetchVram(target);
-    ctx.ui.notify(v ? `${target.name}: ${formatVram(v)}` : `${target.name}: no VRAM figures — is it started with "vram_elastic": true?`, "info");
+    ctx.ui.notify(v ? `${target.name}: ${formatVram(v)}` : `${target.name}: no VRAM figures — is the engine started with --vram-elastic (or Strata's "vram_elastic": true)?`, "info");
     return;
   }
   try {

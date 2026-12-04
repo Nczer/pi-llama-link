@@ -21,7 +21,7 @@ import {
   matchModel,
   isAutoExposedCacheEntry,
   detectServer,
-  fetchVram,
+  readVram,
   formatVram,
   PROVIDER_IDS,
   EXT_LABEL,
@@ -155,12 +155,12 @@ export async function statusReport(
       ? `${server.name} ${theme.fg("dim", `\u00b7 ${kindLabel(kindInfo.kind)}`)}`
       : server.name;
 
-    // The card is shared with other GPU programs when Strata keeps part of it free:
-    // server-wide figures, so they go under the server, not under a model.
-    if (kindInfo.kind === "strata") {
-      const vram = await fetchVram(server);
-      if (vram) lines.push(`  ${theme.fg("dim", "VRAM:")} ${formatVram(vram)}`);
-    }
+    // The card is shared with other GPU programs when the stack keeps part of it free
+    // (Strata, or a llama.cpp build with the elastic-VRAM endpoints): server-wide figures,
+    // so they go under the server, not under a model. The answer is the gate — a server
+    // without the knob simply gives no figures.
+    const vram = await readVram(server);
+    if (vram.figures) lines.push(`  ${theme.fg("dim", "VRAM:")} ${formatVram(vram.figures)}`);
 
     const inspector = new ModelInspector(server, models.length > 0 ? { data: models, mode: mode! } : undefined);
     const loadedModels = await inspector.loadedModels();
