@@ -158,6 +158,7 @@ export async function startInflightWatch(opts: {
 
     const r = await rpc<ModelsResponse>(server, "/models").catch(() => undefined);
     if (gen !== generation) return;
+    if (!r) return; // transient RPC failure — preserve current loading status
     const entry = (r?.data || []).find((m) => matchModel(m, modelId));
     const value = entry?.status?.value;
     if (value === "loaded") {

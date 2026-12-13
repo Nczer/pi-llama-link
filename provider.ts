@@ -133,15 +133,17 @@ export function filterExposed(models: ModelsDataProperty[]): ModelsDataProperty[
  * is the only path a PI_OFFLINE=1 refresh has. Returns the input array when
  * nothing changed (the caller compares by identity).
  */
-function reapplyTuning(
+function reapplyOverlay(
   models: Array<Record<string, any>>,
   serverId: string,
   overlay: ModelMetadata,
 ): Array<Record<string, any>> {
   let changed = false;
   const out = models.map((m) => {
-    const tuning = overlay[serverId]?.[m.id]?.tuning;
+    const entry = overlay[serverId]?.[m.id];
+    const tuning = entry?.tuning;
     const next: Record<string, any> = { ...m };
+    if (entry) applyMetadataOverlay(next, serverId, overlay);
     delete next.samplingParams;
     delete next.samplingParamsByThinkingLevel;
     if (tuning?.samplingParams) next.samplingParams = tuning.samplingParams;
@@ -156,13 +158,15 @@ function reapplyTuning(
 //
 // Extension-side /models fetches (session start, the load picker, a switch)
 // stash their result here; a provider refresh consumes the stash instead of
-// re-fetching. One-shot: a refresh with no stashed entry fetches fresh.
+// re-fetching. One-shot with a short TTL: a stale or absent stash fetches fresh.
 // This is what keeps every path at one fetch per server.
 
-const catalogStash = new Map<string, ServerInfo>();
+const CATALOG_STASH_TTL_MS = 30_000;
+const catalogStash = new Map<string, { info: ServerInfo; at: number }>();
 
 export function stashCatalogs(infos: ServerInfo[]): void {
-  for (const info of infos) catalogStash.set(info.server.id, info);
+  const now = Date.now();
+  for (const info of infos) catalogStash.set(info.server.id, { info, at: now });
 }
 
 export function clearCatalogStash(): void {
@@ -170,14 +174,22 @@ export function clearCatalogStash(): void {
 }
 
 function consumeStash(serverId: string): ServerInfo | undefined {
-  const info = catalogStash.get(serverId);
-  if (info) catalogStash.delete(serverId);
-  return info;
+  const entry = catalogStash.get(serverId);
+  if (!entry) return undefined;
+  catalogStash.delete(serverId);
+  if (Date.now() - entry.at > CATALOG_STASH_TTL_MS) return undefined;
+  return entry.info;
 }
 
 /** Read the stash without ending the cycle (the restore decision runs first). */
 function peekStash(serverId: string): ServerInfo | undefined {
-  return catalogStash.get(serverId);
+  const entry = catalogStash.get(serverId);
+  if (!entry) return undefined;
+  if (Date.now() - entry.at > CATALOG_STASH_TTL_MS) {
+    catalogStash.delete(serverId);
+    return undefined;
+  }
+  return entry.info;
 }
 
 /** One /models fetch for a single server (one gatherServers() entry). */
@@ -317,7 +329,7 @@ export function createLlamaLinkProvider(server: ServerConfig): Provider<"openai-
       });
       if (!published) return;
 
-      const retuned = reapplyTuning(restored as Array<Record<string, any>>, server.id, loadMetadataOverlay());
+      const retuned = reapplyOverlay(restored as Array<Record<string, any>>, server.id, loadMetadataOverlay());
       if (retuned !== restored) {
         restored = retuned as Model<"openai-completions">[];
         await context.publish({

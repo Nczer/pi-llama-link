@@ -1,9 +1,10 @@
 /**
  * index.ts model-switching glue: the session-start line (ONE notify naming
  * where pi's model lives, because pi keeps one status line for every
- * extension; the only session-start switch is the rescue when pi's own slot
- * does not answer) and the /llama-load server choice (pinned to the current
- * model's provider only while that server answers).
+ * extension; session-start switches are the rescue when pi's own slot does
+ * not answer, and the capacity switch when the server holds exactly one
+ * model), and the /llama-load server choice (pinned to the current model's
+ * provider only while that server answers).
  *
  * HOME is redirected to a temp dir BEFORE importing index.ts (settings,
  * models.json and the metadata store are HOME-bound).
@@ -29,15 +30,22 @@ type FakeEntry = { id: string; aliases?: string[]; status?: { value: string } };
  * `failFirst` answers 503 to that many requests — so a later probe sees a
  * different server state than an earlier one (the rescue's re-probe).
  */
-async function fakeRouter(models: Record<string, string>, failFirst = 0): Promise<string> {
+async function fakeRouter(
+  models: Record<string, string>,
+  failFirst = 0,
+  maxInstances?: number,
+): Promise<string> {
   return fakeRouterRaw(
     Object.entries(models).map(([id, value]) => ({ id, status: { value } })),
     failFirst,
+    maxInstances,
   );
 }
 
-/** The same fake over raw /models entries (aliases, states, unknown ids). */
-async function fakeRouterRaw(data: FakeEntry[], failFirst = 0): Promise<string> {
+/** The same fake over raw /models entries (aliases, states, unknown ids).
+ *  `maxInstances` set makes /props answer it (router capacity); unset, /props
+ *  404s and the capacity stays unknown. */
+async function fakeRouterRaw(data: FakeEntry[], failFirst = 0, maxInstances?: number): Promise<string> {
   let seen = 0;
   const s = await new Promise<http.Server>((resolve) => {
     const srv = http.createServer((req, res) => {
@@ -48,6 +56,10 @@ async function fakeRouterRaw(data: FakeEntry[], failFirst = 0): Promise<string> 
       const url = (req.url || "").split("?")[0];
       if (seen++ < failFirst) return send(503, { error: { code: 503, message: "not running" } });
       if (url === "/models") return send(200, { data });
+      if (url === "/props") {
+        if (maxInstances === undefined) return send(404, { error: { code: 404, message: "not found" } });
+        return send(200, { is_sleeping: false, role: "router", max_instances: maxInstances });
+      }
       if (url === "/models/load" || url === "/models/unload") {
         let body = "";
         req.on("data", (c) => (body += c));
@@ -162,12 +174,68 @@ describe("session-start line", () => {
     ]);
   });
 
-  it("says `not loaded`, without a load hint, when the slot answers and the model does not", async () => {
-    const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
+  it("says `not loaded`, without a load hint, when nothing is resident", async () => {
+    const live = await fakeRouter({ m1: "unloaded", m2: "unloaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.notices).toEqual([`info: llama-link: m1 not loaded on Local 1`]);
     expect(r.setModels).toEqual([]);
+  });
+
+  it("names the resident model when the capacity is unknown, and switches nothing", async () => {
+    // No /props answer: capacity cannot be judged — announce, never switch.
+    const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
+    useSettings(live, null);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.notices).toEqual([`info: llama-link: m1 not loaded on Local 1 — m2 loaded`]);
+    expect(r.setModels).toEqual([]);
+  });
+
+  it("switches to the resident model when the server holds exactly one", async () => {
+    // max_instances 1: pi's first request would evict m2 anyway — free switch.
+    const live = await fakeRouter({ m1: "unloaded", m2: "loaded" }, 0, 1);
+    useSettings(live, null);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual(["local-1/m2"]);
+    expect(r.dialog).toBeUndefined();
+    expect(lastInfo(r.notices)).toBe(
+      `info: llama-link: m1 not loaded on Local 1 — switched to m2`,
+    );
+  });
+
+  it("sleeping counts as resident for the capacity switch", async () => {
+    const live = await fakeRouter({ m1: "unloaded", m2: "sleeping" }, 0, 1);
+    useSettings(live, null);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual(["local-1/m2"]);
+  });
+
+  it("announces with the occupancy when the server has room (1 of 2)", async () => {
+    const live = await fakeRouter({ m1: "unloaded", m2: "loaded" }, 0, 2);
+    useSettings(live, null);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual([]);
+    expect(lastInfo(r.notices)).toBe(
+      `info: llama-link: m1 not loaded on Local 1 — m2 loaded (1/2)`,
+    );
+  });
+
+  it("warns when the server is full — pi's model would evict a resident", async () => {
+    const live = await fakeRouter({ m1: "unloaded", m2: "loaded", m3: "loaded" }, 0, 2);
+    useSettings(live, null);
+    const r = await run({ provider: "local-1", id: "m1" });
+    expect(r.setModels).toEqual([]);
+    expect(r.notices).toContain(
+      `warning: llama-link: Local 1 is full — m2, m3 loaded (2/2); loading m1 evicts one`,
+    );
+  });
+
+  it("headless at capacity one switches nothing", async () => {
+    const live = await fakeRouter({ m1: "unloaded", m2: "loaded" }, 0, 1);
+    useSettings(live, null);
+    const r = await run({ provider: "local-1", id: "m1" }, undefined, undefined, false);
+    expect(r.setModels).toEqual([]);
+    expect(r.notices).toEqual([]);
   });
 
   it("never switches while every slot answers, even with pi's model unloaded", async () => {

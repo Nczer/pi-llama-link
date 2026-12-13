@@ -198,6 +198,14 @@ const THINKING_FIELDS = [
   "effortVarNames",
 ] as const;
 
+function canonicalJson(val: unknown): string {
+  if (val === null || typeof val !== "object") return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map(canonicalJson).join(",")}]`;
+  const obj = val as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
+}
+
 /** Merge an entry for server:model into the persisted overlay. */
 export function persistModelMetadata(serverId: string, modelId: string, data: ModelMetadataEntry): void {
   const overlay = loadMetadataOverlay();
@@ -218,8 +226,8 @@ export function persistModelMetadata(serverId: string, modelId: string, data: Mo
   }
   const merged = base as ModelMetadataEntry;
   // /props answers the same way every session; re-persisting what is already
-  // stored must not rewrite the file
-  if (JSON.stringify(merged) === JSON.stringify(existing)) return;
+  // stored must not rewrite the file (key-order-independent)
+  if (canonicalJson(merged) === canonicalJson(existing)) return;
   if (Object.keys(merged).length === 0) delete overlay[serverId][modelId];
   else overlay[serverId][modelId] = merged;
   if (Object.keys(overlay[serverId]).length === 0) delete overlay[serverId];
@@ -270,11 +278,16 @@ export function applyMetadataOverlay(model: Record<string, any>, serverId: strin
 // Track which server:model combos have been discovered to avoid duplicate queries
 const discoveredMetadata = new Set<string>();
 const pendingMetadata = new Set<string>();
+const activeDiscoveries = new Set<AbortController>();
+let discoveryGen = 0;
 
-/** Drop discovery tracking (session shutdown). */
+/** Drop discovery tracking and cancel in-flight /props probes (session shutdown). */
 export function resetDiscoveryState(): void {
+  discoveryGen++;
   discoveredMetadata.clear();
   pendingMetadata.clear();
+  for (const ac of activeDiscoveries) ac.abort();
+  activeDiscoveries.clear();
 }
 
 /** Pi-glue seams: notifications, status-bar updates, and the post-update
@@ -299,8 +312,11 @@ export async function discoverModelMetadata(
   if (pendingMetadata.has(key)) return;
 
   pendingMetadata.add(key);
+  const myGen = discoveryGen;
   const controller = new AbortController();
+  activeDiscoveries.add(controller);
   const timer = setTimeout(() => controller.abort(), PROPS_TIMEOUT_MS);
+  timer.unref?.();
   const propsUrl = `${server.url.replace(/\/+$/, "")}/props?model=${encodeURIComponent(modelId)}&autoload=false`;
 
   try {
@@ -310,6 +326,7 @@ export async function discoverModelMetadata(
         ...(resolveApiKey(serverId) !== API_KEY_PLACEHOLDER ? { Authorization: `Bearer ${resolveApiKey(serverId)}` } : {}),
       },
     });
+    if (myGen !== discoveryGen) return;
 
     if (!response.ok) {
       discoveredMetadata.add(key); // don't retry + notify on every response
@@ -318,6 +335,7 @@ export async function discoverModelMetadata(
     }
 
     const data = await response.json();
+    if (myGen !== discoveryGen) return;
     let updated = false;
     const metadata: ModelMetadataEntry = {};
 
@@ -367,6 +385,7 @@ export async function discoverModelMetadata(
     // Lazy re-sync to apply the overlay to the native provider without blocking
     hooks?.onUpdated?.();
   } catch (error) {
+    if (myGen !== discoveryGen) return; // cancelled by session reset/shutdown
     const err = error as Error;
     const msg = err.name === "AbortError" ? "timeout" : err.message;
     discoveredMetadata.add(key); // don't retry + notify on every response
@@ -374,6 +393,7 @@ export async function discoverModelMetadata(
     hooks?.notify?.(`[llama-link] /props for ${modelId} failed: ${msg}`, "error");
   } finally {
     clearTimeout(timer);
+    activeDiscoveries.delete(controller);
     pendingMetadata.delete(key);
   }
 }

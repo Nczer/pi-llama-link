@@ -435,7 +435,7 @@ async function loadModelCmd(pi: ExtensionAPI, ctx: ExtensionCommandContext, mode
   // where a refresh belongs: a model added to a server since the session started
   // becomes loadable and switchable (there is no manual sync command). The
   // picker's fetch is stashed — the refresh consumes it instead of re-fetching.
-  stashCatalogs(info);
+  stashCatalogs(info.filter((s) => s.server.id === server.id));
   await ctx.modelRegistry.refresh({ providers: [server.id] }).catch(() => {});
 
   const inspector = new ModelInspector(server);
@@ -533,8 +533,13 @@ const STARTUP_STATE_WORD: Record<string, string> = {
  *
  * What it says: pi's own header already names the current model, so the line
  * adds the one fact pi cannot know — whether that model is resident on the slot
- * that serves it, in which state. Addresses, other resident models, server kind
- * and build stay in /llama-model.
+ * that serves it, in which state. When it is not resident, the line says what
+ * is resident instead, and the server's capacity decides what happens next: at
+ * `max_instances` 1 the resident model is about to be evicted by pi's first
+ * request anyway, so pi switches onto it (free — no reload); above one the
+ * models coexist, the choice stays the user's, and a full server warns that
+ * loading pi's model evicts one of the residents. Addresses, server kind and
+ * build stay in /llama-model.
  *
  * Silent: pi on a model this extension does not serve (nothing local to
  * report), and a slot that does not answer while another serves pi's model — a
@@ -561,19 +566,58 @@ async function startupLine(
 
   // The slot that serves pi's model is the one that does not answer: that model
   // is unusable wherever it is registered, so a loaded model on a slot that
-  // does answer is a rescue. This is the only session-start switch — while
-  // every slot answers, pi's model choice is left alone even when its model is
-  // not resident anywhere.
+  // does answer is a rescue.
   if (!own?.ready || !own.mode) {
     await startupRescue(pi, ctx, serverInfo);
     return;
   }
 
-  const state = await new ModelInspector(own.server, { data: own.models, mode: own.mode })
-    .status(currentId)
-    .catch(() => "unknown");
-  const word = STARTUP_STATE_WORD[state] ?? "state unknown";
-  ctx.ui.notify(`${EXT_LABEL}: ${currentId} ${word} on ${shortName(own.server)}`, "info");
+  const inspector = new ModelInspector(own.server, { data: own.models, mode: own.mode });
+  const state = await inspector.status(currentId).catch(() => "unknown");
+  if (state !== "unloaded" && state !== "failed") {
+    const word = STARTUP_STATE_WORD[state] ?? "state unknown";
+    ctx.ui.notify(`${EXT_LABEL}: ${currentId} ${word} on ${shortName(own.server)}`, "info");
+    return;
+  }
+
+  // pi's model is not resident on its own slot. What else is resident decides
+  // the rest — one /models read already in hand, one /props read only once
+  // something is.
+  const resident = (await inspector.loadedModels().catch(() => []))
+    .filter((m) => !matchModel(m, currentId));
+  if (resident.length === 0) {
+    ctx.ui.notify(`${EXT_LABEL}: ${currentId} not loaded on ${shortName(own.server)}`, "info");
+    return;
+  }
+
+  const max = await inspector.maxInstances().catch(() => undefined);
+  if (max === 1 && ctx.hasUI) {
+    // The server holds one model: pi's first request autoloading its model
+    // evicts the resident one, so switching onto it is free — no reload, and
+    // nothing the user loaded elsewhere is lost. Headless does nothing (the
+    // rescue rule): changing the model of a run nobody is watching.
+    const ok = await switchPiModel(pi, ctx, own.server, resident[0], own.models, true);
+    const label = resident[0].aliases?.[0] || resident[0].id;
+    ctx.ui.notify(
+      ok
+        ? `${EXT_LABEL}: ${currentId} not loaded on ${shortName(own.server)} — switched to ${label}`
+        : `${EXT_LABEL}: ${currentId} not loaded on ${shortName(own.server)}`,
+      "info",
+    );
+    return;
+  }
+
+  // More than one resident fits (or the server does not say): pi's model and
+  // the residents coexist — announce them, and warn when the server is full,
+  // because then pi's first request evicts one of them.
+  const names = resident.map((m) => m.aliases?.[0] || m.id).join(", ");
+  const full = max !== undefined && resident.length >= max;
+  ctx.ui.notify(
+    full
+      ? `${EXT_LABEL}: ${shortName(own.server)} is full — ${names} loaded (${resident.length}/${max}); loading ${currentId} evicts one`
+      : `${EXT_LABEL}: ${currentId} not loaded on ${shortName(own.server)} — ${names} loaded${max !== undefined ? ` (${resident.length}/${max})` : ""}`,
+    full ? "warning" : "info",
+  );
 }
 
 /**
@@ -862,6 +906,10 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
         : beneath.source === "server" ? `server ${num(beneath.value!)}`
         : "the server";
       const ownSource = at === "all" ? "global" : "level";
+      const ownTuningVal =
+        at === "all"
+          ? entry.tuning?.samplingParams?.[key]
+          : entry.tuning?.samplingParamsByThinkingLevel?.[at]?.[key];
 
       const raw = await withUILock(() =>
         ctx.ui.input(
@@ -879,7 +927,7 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
           continue;
         }
         value = parsed.value;
-      } else if (prov.source !== ownSource) {
+      } else if (ownTuningVal === undefined) {
         // Nothing of this layer's own to remove — say where the value comes from
         ctx.ui.notify(
           `${where} · ${key}: nothing set here — ${
@@ -894,7 +942,7 @@ async function samplingCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): 
         continue;
       }
 
-      if (value !== undefined && prov.source === ownSource && prov.value === value) {
+      if (value !== undefined && ownTuningVal === value) {
         ctx.ui.notify(`${where} · ${key}: already ${num(value)}`, "info");
         continue;
       }

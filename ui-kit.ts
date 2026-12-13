@@ -335,7 +335,7 @@ export function layoutTable(spec: TableSpec, width: number): TableLayout {
     const slack = width - fixedTotal - COLUMN_GAP * Math.max(0, keep.length - 1);
     const each = flexes.length ? Math.floor(slack / flexes.length) : 0;
     const minFlex = flexes.reduce((m, i) => Math.max(m, cols[i]!.min ?? FLEX_MIN), 0);
-    const fits = !flexes.length || each >= minFlex;
+    const fits = flexes.length ? each >= minFlex : slack >= 0;
     if (fits) {
       for (const i of flexes) widths.set(i, Math.max(1, each));
       return { keep, widths, dropped };
@@ -549,14 +549,15 @@ function frame(theme: Theme, spec: OverlaySpec, width: number, termRows: number,
   // and the `rows a–b of M · ↑↓` position. Degrade by dropping the key
   // instruction first, then the pager suffix, and truncate only as a last
   // resort (a terminal this narrow cannot show either way).
+  const tooShort = maxRows > 0 && bodyRows.length > 0 && page < 1;
   const pager = `rows ${state.offset + 1}\u2013${state.offset + effectivePage} of ${bodyRows.length} \u00b7 \u2191\u2193 PgUp/PgDn`;
-  let close = page < 1
+  let close = tooShort
     ? "Esc or q to close \u00b7 the terminal is too short for this content"
     : maxOffset
       ? `Esc or q to close \u00b7 ${pager}`
       : "Esc or q to close";
   if (visibleWidth(close) > cw) {
-    if (page < 1) close = "the terminal is too short for this content";
+    if (tooShort) close = "the terminal is too short for this content";
     else if (maxOffset) {
       const position = `rows ${state.offset + 1}\u2013${state.offset + effectivePage} of ${bodyRows.length}`;
       close = visibleWidth(pager) <= cw ? pager : position;
@@ -664,6 +665,22 @@ export function sanitizeStatus(text: string): string {
  *  separator. Emit and parse live in one file so the two ends cannot drift. */
 export function statusPrefix(theme: Pick<Theme, "fg">): string {
   return theme.fg("dim", "\u00b7 ");
+}
+
+/** Status-key prefix for compact badges that pi-footer places on the bottom
+ *  right next to the model name (e.g. `dspa • Qwen4-35B • high`). On pi's
+ *  built-in footer without pi-footer, the key is hidden and the styled text
+ *  falls back cleanly to the extension-status line. */
+export const FOOTER_RIGHT_PREFIX = "right:";
+
+/** Build the status key for a bottom-right footer badge. */
+export function footerRightKey(id: string): string {
+  return `${FOOTER_RIGHT_PREFIX}${id}`;
+}
+
+/** Whether a status key targets pi-footer's bottom-right model slot. */
+export function isFooterRightKey(key: string): boolean {
+  return key.startsWith(FOOTER_RIGHT_PREFIX);
 }
 
 /** Index just past the ANSI fg-codes starting at `from` (if any). */
@@ -784,11 +801,12 @@ export function statusRow(key: string, defaults: StatusOpts = {}): StatusRowHand
       const part: StatusPart = parts.get(slot) ?? { text: null, timer: null };
       if (part.timer) clearTimeout(part.timer);
       part.timer = null;
-      part.text = text === null ? null : sanitizeStatus(text);
+      const clean = text === null ? null : sanitizeStatus(text) || null;
+      part.text = clean;
       part.tone = opts?.tone;
       part.maxCells = opts?.maxCells;
       parts.set(slot, part); // an existing key keeps its precedence position
-      if (text !== null) {
+      if (clean !== null) {
         const ttl = opts?.ttlMs ?? defaults.ttlMs ?? STATUS_TTL_MS;
         if (ttl > 0) {
           part.timer = setTimeout(() => {
@@ -807,6 +825,7 @@ export function statusRow(key: string, defaults: StatusOpts = {}): StatusRowHand
         part.timer = null;
         part.text = null;
       }
+      lastCtx = undefined;
     },
   };
 }

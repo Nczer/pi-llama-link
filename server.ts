@@ -127,6 +127,9 @@ export interface PropsResponse {
   build_info?: string;
   /** llama.cpp router mode reports `role`; a single-model server does not. */
   role?: string;
+  /** Router mode: how many models the server keeps resident at once
+   *  (`/props` → `max_instances`). A single-model server holds one. */
+  max_instances?: number;
 }
 
 export interface SlotNextToken {
@@ -419,17 +422,31 @@ export type BuildInfo =
 export async function fetchBuild(server: ServerConfig): Promise<BuildInfo> {
   const kind = await detectServer(server);   // /health answers for Strata even while its engine is down
   if (!kind.reachable) return { build: null, why: "unreachable" };
+  let propsAnswered = false;
   try {
     const props = await rpc<PropsResponse>(server, "/props?autoload=false");
+    propsAnswered = true;
     if (typeof props.build_info === "string" && props.build_info) return { build: props.build_info };
   } catch {
     // /props 503s while a Strata engine is unloaded — its /v1/status still answers
   }
+  let statusAnswered = false;
   if (kind.kind === "strata") {
     try {
       const st = await rpc<{ engine?: unknown }>(server, "/v1/status");
+      statusAnswered = true;
       if (typeof st.engine === "string" && st.engine) return { build: st.engine };
     } catch { /* answers with no engine figure: nothing to say */ }
+  }
+  // If neither endpoint answered and kind came from a warm cache, re-check
+  // /health before claiming the server "answers, reports no build".
+  if (!propsAnswered && !statusAnswered) {
+    try {
+      await rpc<HealthResponse>(server, "/health");
+    } catch {
+      kindCache.delete(`${server.id}\u0000${server.url}`);
+      return { build: null, why: "unreachable" };
+    }
   }
   return { build: null, why: "no-build-info" };
 }
@@ -989,6 +1006,18 @@ export class ModelInspector {
       return [{ id: model.id, name: model.aliases?.[0] || model.id, aliases: model.aliases, status: "loaded" }];
     }
     return [];
+  }
+
+  /**
+   * How many models this server can keep resident at once, when it says:
+   * a router reports `max_instances` on /props; a single-model server holds
+   * exactly one. `undefined` when a router does not report the number —
+   * callers decide what unknown capacity means.
+   */
+  async maxInstances(): Promise<number | undefined> {
+    if (this.getMode() !== "router") return 1;
+    const props = await this.getProps();
+    return typeof props.max_instances === "number" ? props.max_instances : undefined;
   }
 
   // ── Slots ───────────────────────────────────────────────────────────

@@ -34,7 +34,7 @@ export interface PromptProgress {
 
 /** Significance thresholds — stop a status flash on a short prefill. */
 export const SIGNIFICANT_TOKENS = 1024;
-export const SIGNIFICANT_MS = 1000;
+export const SIGNIFICANT_MS = 1500;
 
 // ── Chunk parsing (pure) ──────────────────────────────────────────────
 
