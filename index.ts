@@ -1220,38 +1220,6 @@ export default function llamaLinkExtension(pi: ExtensionAPI) {
 
   // ── Additional Commands ─────────────────────────────────────────────
 
-  pi.registerCommand("llama-version", {
-    description: "Report the build each configured server answers with, one row per server",
-    handler: async (_args: string, ctx: ExtensionCommandContext) => {
-      const servers = resolveServers();
-      const [kinds, builds] = await Promise.all([
-        Promise.all(servers.map((s) => detectServer(s))),
-        Promise.all(servers.map((s) => fetchBuild(s))),
-      ]);
-      const rows: BuildRow[] = servers.map((s, i) => {
-        const b = builds[i];
-        // An unreachable slot answers nothing: report no kind rather than the
-        // llama.cpp detectServer() falls back to (status.ts refuses that guess)
-        return {
-          name: s.name,
-          kind: kinds[i].reachable ? kinds[i].kind : undefined,
-          build: b.build,
-          why: b.build === null ? b.why : undefined,
-        };
-      });
-      if (!ctx.hasUI) {
-        ctx.ui.notify(
-          rows
-            .map((r) => `${r.name} ${r.kind ? `${kindLabel(r.kind)} ` : ""}${formatBuild(r)}`)
-            .join("  \u00b7  "),
-          "info",
-        );
-        return;
-      }
-      await showVersions(ctx, rows);
-    },
-  });
-
   pi.registerCommand("llama-vram", {
     description: "Show or move the VRAM buffer Strata holds for other GPU programs",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
