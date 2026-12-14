@@ -4,7 +4,6 @@ import type {
   ExtensionContext,
   ProviderModelConfig,
 } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
 import { thinkingBudgetFor } from "./thinking";
 import { showStatus, showVersions, formatBuild, kindLabel, type BuildRow, STATUS_STATE } from "./status";
 import {
@@ -547,9 +546,9 @@ const STARTUP_STATE_WORD: Record<string, string> = {
  * down slot is not news then, only its unreachability is when pi cannot be
  * served at all, which is the `no local server reachable` case.
  */
-const STARTUP_WIDGET_KEY = "llama-startup";
 let startupNoticeTimer: ReturnType<typeof setTimeout> | null = null;
 let startupNoticeCtx: ExtensionContext | null = null;
+let startupNoticeStatus: string | undefined;
 
 function clearStartupNotice(ctx?: ExtensionContext | null): void {
   if (startupNoticeTimer) {
@@ -557,17 +556,20 @@ function clearStartupNotice(ctx?: ExtensionContext | null): void {
     startupNoticeTimer = null;
   }
   const target = ctx ?? startupNoticeCtx;
+  const expected = startupNoticeStatus;
   startupNoticeCtx = null;
-  if (target?.hasUI && typeof target.ui?.setWidget === "function") {
-    try { target.ui.setWidget(STARTUP_WIDGET_KEY, undefined); } catch { /* stale ctx */ }
+  startupNoticeStatus = undefined;
+  if (target?.hasUI && expected !== undefined && lastLlamaStatus === expected) {
+    setLlamaStatus(target, undefined);
   }
 }
 
 /**
- * Show the startup model status in a transient `belowEditor` slot so it never
- * leaves blank lines + permanent prose below pi's startup banner. Auto-clears
- * after 8s, on first `agent_start`, or on `session_shutdown`. Falls back to
- * `ctx.ui.notify` when `setWidget` is unavailable (e.g. minimal test stubs).
+ * Show the startup model status on the footer's `"llama"` status slot (same row
+ * as ctx/stats), with no `llama-link:` prefix. Auto-clears after 8s, on first
+ * `agent_start`, or on `session_shutdown` (without clobbering an active load or
+ * prefill status). Falls back to `ctx.ui.notify` when no theme is present
+ * (minimal test stubs).
  */
 function showStartupNotice(
   ctx: ExtensionContext,
@@ -575,22 +577,18 @@ function showStartupNotice(
   level: "info" | "warning" = "info",
 ): void {
   if (!ctx.hasUI) return;
-  if (typeof ctx.ui?.setWidget !== "function") {
-    ctx.ui.notify(text, level);
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  let theme;
+  try { theme = ctx.ui?.theme; } catch { theme = undefined; }
+  if (!theme || typeof ctx.ui?.setStatus !== "function") {
+    ctx.ui.notify(oneLine, level);
     return;
   }
   clearStartupNotice(ctx);
   startupNoticeCtx = ctx;
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  const color = level === "warning" ? "warning" : "dim";
-  ctx.ui.setWidget(
-    STARTUP_WIDGET_KEY,
-    (_tui, theme) => ({
-      render: (width: number) => [truncateToWidth(theme.fg(color, oneLine), width)],
-      invalidate: () => {},
-    }),
-    { placement: "belowEditor" },
-  );
+  const styled = theme.fg(level === "warning" ? "warning" : "dim", oneLine);
+  startupNoticeStatus = styled;
+  setLlamaStatus(ctx, styled);
   startupNoticeTimer = setTimeout(() => {
     clearStartupNotice();
   }, 8_000);
@@ -611,7 +609,7 @@ async function startupLine(
   const reachable = serverInfo.filter((s) => s.ready && s.mode);
 
   if (reachable.length === 0) {
-    showStartupNotice(ctx, `${EXT_LABEL}: no local server reachable`, "info");
+    showStartupNotice(ctx, `no local server reachable`, "info");
     return;
   }
 
@@ -627,7 +625,7 @@ async function startupLine(
   const state = await inspector.status(currentId).catch(() => "unknown");
   if (state !== "unloaded" && state !== "failed") {
     const word = STARTUP_STATE_WORD[state] ?? "state unknown";
-    showStartupNotice(ctx, `${EXT_LABEL}: ${currentId} ${word} on ${shortName(own.server)}`, "info");
+    showStartupNotice(ctx, `${currentId} ${word} on ${shortName(own.server)}`, "info");
     return;
   }
 
@@ -637,7 +635,7 @@ async function startupLine(
   const resident = (await inspector.loadedModels().catch(() => []))
     .filter((m) => !matchModel(m, currentId));
   if (resident.length === 0) {
-    showStartupNotice(ctx, `${EXT_LABEL}: ${currentId} not loaded on ${shortName(own.server)}`, "info");
+    showStartupNotice(ctx, `${currentId} not loaded on ${shortName(own.server)}`, "info");
     return;
   }
 
@@ -652,8 +650,8 @@ async function startupLine(
     showStartupNotice(
       ctx,
       ok
-        ? `${EXT_LABEL}: ${currentId} not loaded on ${shortName(own.server)} — switched to ${label}`
-        : `${EXT_LABEL}: ${currentId} not loaded on ${shortName(own.server)}`,
+        ? `${currentId} not loaded on ${shortName(own.server)} — switched to ${label}`
+        : `${currentId} not loaded on ${shortName(own.server)}`,
       "info",
     );
     return;
@@ -667,8 +665,8 @@ async function startupLine(
   showStartupNotice(
     ctx,
     full
-      ? `${EXT_LABEL}: ${shortName(own.server)} is full — ${names} loaded (${resident.length}/${max}); loading ${currentId} evicts one`
-      : `${EXT_LABEL}: ${currentId} not loaded on ${shortName(own.server)} — ${names} loaded${max !== undefined ? ` (${resident.length}/${max})` : ""}`,
+      ? `${shortName(own.server)} is full — ${names} loaded (${resident.length}/${max}); loading ${currentId} evicts one`
+      : `${currentId} not loaded on ${shortName(own.server)} — ${names} loaded${max !== undefined ? ` (${resident.length}/${max})` : ""}`,
     full ? "warning" : "info",
   );
 }
@@ -710,7 +708,7 @@ async function startupRescue(
       mode: freshOwn.mode,
     }).status(currentId).catch(() => "unknown");
     const word = STARTUP_STATE_WORD[state] ?? "state unknown";
-    showStartupNotice(ctx, `${EXT_LABEL}: ${currentId} ${word} on ${shortName(freshOwn.server)}`, "info");
+    showStartupNotice(ctx, `${currentId} ${word} on ${shortName(freshOwn.server)}`, "info");
     return;
   }
 
@@ -730,7 +728,7 @@ async function startupRescue(
   }
 
   if (!target) {
-    showStartupNotice(ctx, `${EXT_LABEL}: ${ownLabel} not reachable`, "info");
+    showStartupNotice(ctx, `${ownLabel} not reachable`, "info");
     return;
   }
   const ok = await switchPiModel(pi, ctx, target.server.server, target, target.server.models, true);
@@ -738,12 +736,12 @@ async function startupRescue(
     const label = target.aliases?.[0] || target.id;
     showStartupNotice(
       ctx,
-      `${EXT_LABEL}: ${ownLabel} not reachable — switched to ${label} on ${shortName(target.server.server)}`,
+      `${ownLabel} not reachable — switched to ${label} on ${shortName(target.server.server)}`,
       "info",
     );
   } else {
     // switchPiModel already reported why; say what remains true.
-    showStartupNotice(ctx, `${EXT_LABEL}: ${ownLabel} not reachable — kept current model`, "info");
+    showStartupNotice(ctx, `${ownLabel} not reachable — kept current model`, "info");
   }
 }
 

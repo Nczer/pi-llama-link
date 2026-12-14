@@ -159,7 +159,7 @@ describe("session-start line", () => {
     const live = await fakeRouter({ m1: "loaded", m2: "unloaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: llama-link: m1 loaded on Local 1`]);
+    expect(r.notices).toEqual([`info: m1 loaded on Local 1`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -167,10 +167,10 @@ describe("session-start line", () => {
     const live = await fakeRouter({ m1: "sleeping", m2: "loading" });
     useSettings(live, null);
     expect((await run({ provider: "local-1", id: "m1" })).notices).toEqual([
-      `info: llama-link: m1 sleeping on Local 1`,
+      `info: m1 sleeping on Local 1`,
     ]);
     expect((await run({ provider: "local-1", id: "m2" })).notices).toEqual([
-      `info: llama-link: m2 loading on Local 1`,
+      `info: m2 loading on Local 1`,
     ]);
   });
 
@@ -178,7 +178,7 @@ describe("session-start line", () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "unloaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: llama-link: m1 not loaded on Local 1`]);
+    expect(r.notices).toEqual([`info: m1 not loaded on Local 1`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -187,7 +187,7 @@ describe("session-start line", () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: llama-link: m1 not loaded on Local 1 — m2 loaded`]);
+    expect(r.notices).toEqual([`info: m1 not loaded on Local 1 — m2 loaded`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -199,7 +199,7 @@ describe("session-start line", () => {
     expect(r.setModels).toEqual(["local-1/m2"]);
     expect(r.dialog).toBeUndefined();
     expect(lastInfo(r.notices)).toBe(
-      `info: llama-link: m1 not loaded on Local 1 — switched to m2`,
+      `info: m1 not loaded on Local 1 — switched to m2`,
     );
   });
 
@@ -216,7 +216,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
     expect(lastInfo(r.notices)).toBe(
-      `info: llama-link: m1 not loaded on Local 1 — m2 loaded (1/2)`,
+      `info: m1 not loaded on Local 1 — m2 loaded (1/2)`,
     );
   });
 
@@ -226,7 +226,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
     expect(r.notices).toContain(
-      `warning: llama-link: Local 1 is full — m2, m3 loaded (2/2); loading m1 evicts one`,
+      `warning: Local 1 is full — m2, m3 loaded (2/2); loading m1 evicts one`,
     );
   });
 
@@ -246,7 +246,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
     expect(r.dialog).toBeUndefined();
-    expect(lastInfo(r.notices)).toBe(`info: llama-link: m1 not loaded on Local 1`);
+    expect(lastInfo(r.notices)).toBe(`info: m1 not loaded on Local 1`);
   });
 
   it("switches only as a rescue: pi's own slot does not answer", async () => {
@@ -256,7 +256,7 @@ describe("session-start line", () => {
     expect(r.setModels).toEqual(["local-2/m2"]);
     expect(r.dialog).toBeUndefined();
     expect(lastInfo(r.notices)).toBe(
-      `info: llama-link: Local 1 not reachable — switched to m2 on Local 2`,
+      `info: Local 1 not reachable — switched to m2 on Local 2`,
     );
   });
 
@@ -266,7 +266,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual(["local-2/m1"]);
     expect(lastInfo(r.notices)).toBe(
-      `info: llama-link: Local 1 not reachable — switched to m1 on Local 2`,
+      `info: Local 1 not reachable — switched to m1 on Local 2`,
     );
   });
 
@@ -276,7 +276,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual(["local-2/m2"]);
     expect(r.notices).toEqual([
-      `info: llama-link: Local 1 not reachable — switched to m2 on Local 2`,
+      `info: Local 1 not reachable — switched to m2 on Local 2`,
     ]);
   });
 
@@ -287,13 +287,13 @@ describe("session-start line", () => {
     useSettings(flaky, live);
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
-    expect(lastInfo(r.notices)).toBe(`info: llama-link: m1 loaded on Local 1`);
+    expect(lastInfo(r.notices)).toBe(`info: m1 loaded on Local 1`);
   });
 
   it("says only that nothing answers when no slot answers", async () => {
     useSettings(DEAD, "http://127.0.0.1:2");
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: llama-link: no local server reachable`]);
+    expect(r.notices).toEqual([`info: no local server reachable`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -319,7 +319,37 @@ describe("session-start line", () => {
     const s = await fakeRouterRaw([{ id: "/models/m1.gguf", aliases: ["m1"], status: { value: "loaded" } }]);
     useSettings(s, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: llama-link: m1 loaded on Local 1`]);
+    expect(r.notices).toEqual([`info: m1 loaded on Local 1`]);
+  });
+
+  it("renders startup notice into the footer `llama` status slot when theme is present", async () => {
+    const live = await fakeRouter({ m1: "loaded" });
+    useSettings(live, null);
+    const handlers: Record<string, any> = {};
+    const statuses: Array<[string, string | undefined]> = [];
+    const pi: any = {
+      on: (name: string, h: any) => { handlers[name] = h; },
+      registerCommand: () => {},
+      registerProvider: () => {},
+      unregisterProvider: () => {},
+      getThinkingLevel: () => "low",
+      setModel: async () => true,
+    };
+    mod.default(pi);
+    const ctx: any = {
+      model: { provider: "local-1", id: "m1" },
+      hasUI: true,
+      ui: {
+        notify: () => { throw new Error("should not call notify when theme+setStatus exist"); },
+        setStatus: (k: string, v: string | undefined) => { statuses.push([k, v]); },
+        theme: { fg: (c: string, t: string) => `<${c}>${t}</${c}>` },
+      },
+      modelRegistry: { refresh: async () => {}, find: (provider: string, id: string) => ({ provider, id }) },
+    };
+    await handlers.session_start({}, ctx);
+    expect(statuses).toContainEqual(["llama", "<dim>m1 loaded on Local 1</dim>"]);
+    await handlers.session_shutdown({}, ctx);
+    expect(statuses[statuses.length - 1]).toEqual(["llama", undefined]);
   });
 });
 
@@ -424,7 +454,7 @@ describe("settings edits land without /reload", () => {
       "llama-link": { serverUrl: live, secondaryUrl: null },
     }));
     const r = await run({ provider: "local-1", id: "m2" });
-    expect(r.notices).toEqual([`info: llama-link: m2 loaded on Local 1`]);
+    expect(r.notices).toEqual([`info: m2 loaded on Local 1`]);
   });
 });
 
@@ -456,7 +486,7 @@ describe("a slot that answers but refuses the key", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.notices).toEqual([
       `warning: llama-link: Local 1 (${portOf(refused)}) requires an API key — add one under "local-1" to auth.json`,
-      `info: llama-link: no local server reachable`,
+      `info: no local server reachable`,
     ]);
   });
 
