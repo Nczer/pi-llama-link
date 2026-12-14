@@ -625,7 +625,7 @@ async function startupLine(
   const state = await inspector.status(currentId).catch(() => "unknown");
   if (state !== "unloaded" && state !== "failed") {
     const word = STARTUP_STATE_WORD[state] ?? "state unknown";
-    showStartupNotice(ctx, `${currentId} ${word} on ${shortName(own.server)}`, "info");
+    showStartupNotice(ctx, `${currentId} ${word}`, "info");
     return;
   }
 
@@ -635,7 +635,7 @@ async function startupLine(
   const resident = (await inspector.loadedModels().catch(() => []))
     .filter((m) => !matchModel(m, currentId));
   if (resident.length === 0) {
-    showStartupNotice(ctx, `${currentId} not loaded on ${shortName(own.server)}`, "info");
+    showStartupNotice(ctx, `${currentId} not loaded`, "info");
     return;
   }
 
@@ -650,8 +650,8 @@ async function startupLine(
     showStartupNotice(
       ctx,
       ok
-        ? `${currentId} not loaded on ${shortName(own.server)} — switched to ${label}`
-        : `${currentId} not loaded on ${shortName(own.server)}`,
+        ? `${currentId} not loaded — switched to ${label}`
+        : `${currentId} not loaded`,
       "info",
     );
     return;
@@ -666,7 +666,7 @@ async function startupLine(
     ctx,
     full
       ? `${shortName(own.server)} is full — ${names} loaded (${resident.length}/${max}); loading ${currentId} evicts one`
-      : `${currentId} not loaded on ${shortName(own.server)} — ${names} loaded${max !== undefined ? ` (${resident.length}/${max})` : ""}`,
+      : `${currentId} not loaded — ${names} loaded${max !== undefined ? ` (${resident.length}/${max})` : ""}`,
     full ? "warning" : "info",
   );
 }
@@ -708,7 +708,7 @@ async function startupRescue(
       mode: freshOwn.mode,
     }).status(currentId).catch(() => "unknown");
     const word = STARTUP_STATE_WORD[state] ?? "state unknown";
-    showStartupNotice(ctx, `${currentId} ${word} on ${shortName(freshOwn.server)}`, "info");
+    showStartupNotice(ctx, `${currentId} ${word}`, "info");
     return;
   }
 

@@ -159,7 +159,7 @@ describe("session-start line", () => {
     const live = await fakeRouter({ m1: "loaded", m2: "unloaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: m1 loaded on Local 1`]);
+    expect(r.notices).toEqual([`info: m1 loaded`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -167,10 +167,10 @@ describe("session-start line", () => {
     const live = await fakeRouter({ m1: "sleeping", m2: "loading" });
     useSettings(live, null);
     expect((await run({ provider: "local-1", id: "m1" })).notices).toEqual([
-      `info: m1 sleeping on Local 1`,
+      `info: m1 sleeping`,
     ]);
     expect((await run({ provider: "local-1", id: "m2" })).notices).toEqual([
-      `info: m2 loading on Local 1`,
+      `info: m2 loading`,
     ]);
   });
 
@@ -178,7 +178,7 @@ describe("session-start line", () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "unloaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: m1 not loaded on Local 1`]);
+    expect(r.notices).toEqual([`info: m1 not loaded`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -187,7 +187,7 @@ describe("session-start line", () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: m1 not loaded on Local 1 — m2 loaded`]);
+    expect(r.notices).toEqual([`info: m1 not loaded — m2 loaded`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -199,7 +199,7 @@ describe("session-start line", () => {
     expect(r.setModels).toEqual(["local-1/m2"]);
     expect(r.dialog).toBeUndefined();
     expect(lastInfo(r.notices)).toBe(
-      `info: m1 not loaded on Local 1 — switched to m2`,
+      `info: m1 not loaded — switched to m2`,
     );
   });
 
@@ -216,7 +216,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
     expect(lastInfo(r.notices)).toBe(
-      `info: m1 not loaded on Local 1 — m2 loaded (1/2)`,
+      `info: m1 not loaded — m2 loaded (1/2)`,
     );
   });
 
@@ -246,7 +246,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
     expect(r.dialog).toBeUndefined();
-    expect(lastInfo(r.notices)).toBe(`info: m1 not loaded on Local 1`);
+    expect(lastInfo(r.notices)).toBe(`info: m1 not loaded`);
   });
 
   it("switches only as a rescue: pi's own slot does not answer", async () => {
@@ -287,7 +287,7 @@ describe("session-start line", () => {
     useSettings(flaky, live);
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
-    expect(lastInfo(r.notices)).toBe(`info: m1 loaded on Local 1`);
+    expect(lastInfo(r.notices)).toBe(`info: m1 loaded`);
   });
 
   it("says only that nothing answers when no slot answers", async () => {
@@ -319,7 +319,7 @@ describe("session-start line", () => {
     const s = await fakeRouterRaw([{ id: "/models/m1.gguf", aliases: ["m1"], status: { value: "loaded" } }]);
     useSettings(s, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: m1 loaded on Local 1`]);
+    expect(r.notices).toEqual([`info: m1 loaded`]);
   });
 
   it("renders startup notice into the footer `llama` status slot when theme is present", async () => {
@@ -347,7 +347,7 @@ describe("session-start line", () => {
       modelRegistry: { refresh: async () => {}, find: (provider: string, id: string) => ({ provider, id }) },
     };
     await handlers.session_start({}, ctx);
-    expect(statuses).toContainEqual(["llama", "<dim>m1 loaded on Local 1</dim>"]);
+    expect(statuses).toContainEqual(["llama", "<dim>m1 loaded</dim>"]);
     await handlers.session_shutdown({}, ctx);
     expect(statuses[statuses.length - 1]).toEqual(["llama", undefined]);
   });
@@ -454,7 +454,7 @@ describe("settings edits land without /reload", () => {
       "llama-link": { serverUrl: live, secondaryUrl: null },
     }));
     const r = await run({ provider: "local-1", id: "m2" });
-    expect(r.notices).toEqual([`info: m2 loaded on Local 1`]);
+    expect(r.notices).toEqual([`info: m2 loaded`]);
   });
 });
 
