@@ -271,6 +271,11 @@ export interface PiCompactionSettings {
   keepRecentTokens: number;
 }
 
+export interface PiShellSettings {
+  shellPath?: string;
+  shellCommandPrefix?: string;
+}
+
 /** pi's own defaults (coding-agent settings): the answer when no file names the key. */
 export const PI_COMPACTION_DEFAULTS: PiCompactionSettings = {
   reserveTokens: 16_384,
@@ -375,5 +380,24 @@ export function readPiCompactionSettings(
       num(project, "keepRecentTokens") ??
       num(global, "keepRecentTokens") ??
       PI_COMPACTION_DEFAULTS.keepRecentTokens,
+  };
+}
+
+/**
+ * pi's shell settings (`shellPath`, `shellCommandPrefix`): the project's
+ * `.pi/settings.json` overriding the agent directory's `settings.json`,
+ * per key. The bash wrapper re-creates `createBashToolDefinition` per call,
+ * so it reads these fresh instead of inheriting core's settings-aware
+ * definition (which it shadows).
+ */
+export function readShellSettings(cwd: string, ttlMs = 1500): PiShellSettings {
+  const str = (p: Record<string, unknown>, k: string): string | undefined =>
+    typeof p[k] === "string" && p[k] !== "" ? (p[k] as string) : undefined;
+  const global = readPiSettingsJson(path.join(agentDir(), "settings.json"), ttlMs);
+  const project = readPiSettingsJson(path.join(cwd, ".pi", "settings.json"), ttlMs);
+  return {
+    shellPath: str(project ?? {}, "shellPath") ?? str(global ?? {}, "shellPath"),
+    shellCommandPrefix:
+      str(project ?? {}, "shellCommandPrefix") ?? str(global ?? {}, "shellCommandPrefix"),
   };
 }
