@@ -152,10 +152,13 @@ export function parseEffortTemplate(ct: string): EffortStyle {
     if (offToken || scoped.length > 0) levels = scoped; // [] = only off is expressible
   }
 
-  // 1) Membership tuple (unscoped — comparisons split across lines):
-  //    not in ('xhigh', 'medium', 'low')
+  // 1) Membership tuple (unscoped — comparisons split across lines, or the
+  //    effort var was copied to a local alias, e.g. NemoChonk's
+  //    `set effort = reasoning_effort | default(...)` then
+  //    `if effort not in ['low', 'high', 'max']`):
+  //    not in ('xhigh', 'medium', 'low') / not in ['low', 'high', 'max']
   if (!levels) {
-  for (const m of ct.matchAll(/not\s+in\s+\(([^)]*)\)/g)) {
+  for (const m of ct.matchAll(/not\s+in\s*[\[(]([^)\]]*)[\])]/g)) {
     const values = [...m[1].matchAll(/['"]([A-Za-z0-9_]+)['"]/g)].map((x) => x[1]);
     if (
       values.length >= 2 &&

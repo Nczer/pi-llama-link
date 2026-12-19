@@ -89,6 +89,16 @@ describe("parseEffortTemplate", () => {
     expect(parseEffortTemplate(ct).levels).toEqual(["xhigh", "medium", "low"]);
   });
 
+  it("parses a bracketed membership tuple on a local effort alias (NemoChonk shape)", () => {
+    const ct = [
+      "{%- set effort = reasoning_effort | default('high', true) -%}",
+      "{%- if effort not in ['low', 'high', 'max'] -%}",
+      "    {{- raise_exception('reasoning_effort must be low, high or max') -}}",
+      "{%- endif -%}",
+    ].join("\n");
+    expect(parseEffortTemplate(ct).levels).toEqual(["low", "high", "max"]);
+  });
+
   it("ignores tuples of non-effort values (modality lists etc.)", () => {
     const ct = "{% if mod not in ('text', 'image') %}{% endif %}";
     expect(parseEffortTemplate(ct).levels).toBeUndefined();
