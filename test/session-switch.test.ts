@@ -159,7 +159,7 @@ describe("session-start line", () => {
     const live = await fakeRouter({ m1: "loaded", m2: "unloaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: m1 loaded`]);
+    expect(r.notices).toEqual([`info: loaded`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -167,28 +167,28 @@ describe("session-start line", () => {
     const live = await fakeRouter({ m1: "sleeping", m2: "loading" });
     useSettings(live, null);
     expect((await run({ provider: "local-1", id: "m1" })).notices).toEqual([
-      `info: m1 sleeping`,
+      `info: sleeping`,
     ]);
     expect((await run({ provider: "local-1", id: "m2" })).notices).toEqual([
-      `info: m2 loading`,
+      `info: loading`,
     ]);
   });
 
-  it("says `not loaded`, without a load hint, when nothing is resident", async () => {
+  it("says `unloaded`, without a load hint, when nothing is resident", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "unloaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: m1 not loaded`]);
+    expect(r.notices).toEqual([`info: unloaded`]);
     expect(r.setModels).toEqual([]);
   });
 
-  it("says only `not loaded` when the capacity is unknown, and switches nothing", async () => {
+  it("says only `unloaded` when the capacity is unknown, and switches nothing", async () => {
     // No /props answer: capacity cannot be judged — announce, never switch.
     // Resident names live in /llama-model, not the startup line.
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: m1 not loaded`]);
+    expect(r.notices).toEqual([`info: unloaded`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -199,7 +199,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual(["local-1/m2"]);
     expect(r.dialog).toBeUndefined();
-    expect(lastInfo(r.notices)).toBe(`info: switched to m2`);
+    expect(lastInfo(r.notices)).toBe(`info: switched`);
   });
 
   it("sleeping counts as resident for the capacity switch", async () => {
@@ -209,12 +209,12 @@ describe("session-start line", () => {
     expect(r.setModels).toEqual(["local-1/m2"]);
   });
 
-  it("says only `not loaded` when the server has room (1 of 2), and switches nothing", async () => {
+  it("says only `unloaded` when the server has room (1 of 2), and switches nothing", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" }, 0, 2);
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
-    expect(lastInfo(r.notices)).toBe(`info: m1 not loaded`);
+    expect(lastInfo(r.notices)).toBe(`info: unloaded`);
   });
 
   it("warns when the server is full — pi's model would evict a resident", async () => {
@@ -223,7 +223,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
     expect(r.notices).toContain(
-      `warning: Local 1 full (2/2) — loading m1 evicts one`,
+      `warning: full (2/2)`, 
     );
   });
 
@@ -243,7 +243,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
     expect(r.dialog).toBeUndefined();
-    expect(lastInfo(r.notices)).toBe(`info: m1 not loaded`);
+    expect(lastInfo(r.notices)).toBe(`info: unloaded`);
   });
 
   it("switches only as a rescue: pi's own slot does not answer", async () => {
@@ -252,9 +252,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual(["local-2/m2"]);
     expect(r.dialog).toBeUndefined();
-    expect(lastInfo(r.notices)).toBe(
-      `info: Local 1 not reachable — switched to m2 on Local 2`,
-    );
+    expect(lastInfo(r.notices)).toBe(`info: unreachable, switched`);
   });
 
   it("keeps pi's model when another slot serves the same alias", async () => {
@@ -262,9 +260,7 @@ describe("session-start line", () => {
     useSettings(DEAD, live);
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual(["local-2/m1"]);
-    expect(lastInfo(r.notices)).toBe(
-      `info: Local 1 not reachable — switched to m1 on Local 2`,
-    );
+    expect(lastInfo(r.notices)).toBe(`info: unreachable, switched`);
   });
 
   it("the rescue reports the switch once — not the switch and the rescue", async () => {
@@ -272,9 +268,7 @@ describe("session-start line", () => {
     useSettings(DEAD, live);
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual(["local-2/m2"]);
-    expect(r.notices).toEqual([
-      `info: Local 1 not reachable — switched to m2 on Local 2`,
-    ]);
+    expect(r.notices).toEqual([`info: unreachable, switched`]);
   });
 
   it("re-probes: a slot that came back is reported, not switched away from", async () => {
@@ -290,7 +284,7 @@ describe("session-start line", () => {
   it("says only that nothing answers when no slot answers", async () => {
     useSettings(DEAD, "http://127.0.0.1:2");
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: no local server reachable`]);
+    expect(r.notices).toEqual([`info: unreachable`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -316,7 +310,7 @@ describe("session-start line", () => {
     const s = await fakeRouterRaw([{ id: "/models/m1.gguf", aliases: ["m1"], status: { value: "loaded" } }]);
     useSettings(s, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: m1 loaded`]);
+    expect(r.notices).toEqual([`info: loaded`]);
   });
 
   it("renders startup notice into the footer `llama` status slot when theme is present", async () => {
@@ -344,7 +338,7 @@ describe("session-start line", () => {
       modelRegistry: { refresh: async () => {}, find: (provider: string, id: string) => ({ provider, id }) },
     };
     await handlers.session_start({}, ctx);
-    expect(statuses).toContainEqual(["llama", "<dim>m1 loaded</dim>"]);
+    expect(statuses).toContainEqual(["llama", "<dim>loaded</dim>"]);
     await handlers.session_shutdown({}, ctx);
     expect(statuses[statuses.length - 1]).toEqual(["llama", undefined]);
   });
@@ -451,7 +445,7 @@ describe("settings edits land without /reload", () => {
       "llama-link": { serverUrl: live, secondaryUrl: null },
     }));
     const r = await run({ provider: "local-1", id: "m2" });
-    expect(r.notices).toEqual([`info: m2 loaded`]);
+    expect(r.notices).toEqual([`info: loaded`]);
   });
 });
 
@@ -483,7 +477,7 @@ describe("a slot that answers but refuses the key", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.notices).toEqual([
       `warning: llama-link: Local 1 (${portOf(refused)}) requires an API key — add one under "local-1" to auth.json`,
-      `info: no local server reachable`,
+      `info: unreachable`,
     ]);
   });
 

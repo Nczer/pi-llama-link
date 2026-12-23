@@ -609,7 +609,7 @@ async function startupLine(
   const reachable = serverInfo.filter((s) => s.ready && s.mode);
 
   if (reachable.length === 0) {
-    showStartupNotice(ctx, `no local server reachable`, "info");
+    showStartupNotice(ctx, "unreachable", "info");
     return;
   }
 
@@ -624,8 +624,10 @@ async function startupLine(
   const inspector = new ModelInspector(own.server, { data: own.models, mode: own.mode });
   const state = await inspector.status(currentId).catch(() => "unknown");
   if (state !== "unloaded" && state !== "failed") {
+    // The header already names the current model; the state word alone is
+    // the one fact pi cannot know.
     const word = STARTUP_STATE_WORD[state] ?? "state unknown";
-    showStartupNotice(ctx, `${currentId} ${word}`, "info");
+    showStartupNotice(ctx, word, "info");
     return;
   }
 
@@ -635,7 +637,7 @@ async function startupLine(
   const resident = (await inspector.loadedModels().catch(() => []))
     .filter((m) => !matchModel(m, currentId));
   if (resident.length === 0) {
-    showStartupNotice(ctx, `${currentId} not loaded`, "info");
+    showStartupNotice(ctx, "unloaded", "info");
     return;
   }
 
@@ -646,10 +648,9 @@ async function startupLine(
     // nothing the user loaded elsewhere is lost. Headless does nothing (the
     // rescue rule): changing the model of a run nobody is watching.
     const ok = await switchPiModel(pi, ctx, own.server, resident[0], own.models, true);
-    const label = resident[0].aliases?.[0] || resident[0].id;
     // A switch needs only its outcome: the header now names the new model,
-    // so the old model's unloaded state is noise.
-    showStartupNotice(ctx, ok ? `switched to ${label}` : `${currentId} not loaded`, "info");
+    // so the old model's state and the target's name are noise.
+    showStartupNotice(ctx, ok ? "switched" : "unloaded", "info");
     return;
   }
 
@@ -659,13 +660,7 @@ async function startupLine(
   // and warns when the server is full, because then pi's first request
   // evicts one of the residents.
   const full = max !== undefined && resident.length >= max;
-  showStartupNotice(
-    ctx,
-    full
-      ? `${shortName(own.server)} full (${resident.length}/${max}) — loading ${currentId} evicts one`
-      : `${currentId} not loaded`,
-    full ? "warning" : "info",
-  );
+  showStartupNotice(ctx, full ? `full (${resident.length}/${max})` : "unloaded", full ? "warning" : "info");
 }
 
 /**
@@ -730,12 +725,7 @@ async function startupRescue(
   }
   const ok = await switchPiModel(pi, ctx, target.server.server, target, target.server.models, true);
   if (ok) {
-    const label = target.aliases?.[0] || target.id;
-    showStartupNotice(
-      ctx,
-      `${ownLabel} not reachable — switched to ${label} on ${shortName(target.server.server)}`,
-      "info",
-    );
+    showStartupNotice(ctx, "unreachable, switched", "info");
   } else {
     // switchPiModel already reported why; say what remains true.
     showStartupNotice(ctx, `${ownLabel} not reachable — kept current model`, "info");
