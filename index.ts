@@ -566,7 +566,7 @@ function clearStartupNotice(ctx?: ExtensionContext | null): void {
 
 /**
  * Show the startup model status on the footer's `"llama"` status slot (same row
- * as ctx/stats), with no `llama-link:` prefix. Auto-clears after 5s, on first
+ * as ctx/stats), with no `llama-link:` prefix. Auto-clears after 2.5s, on first
  * `agent_start`, or on `session_shutdown` (without clobbering an active load or
  * prefill status). Falls back to `ctx.ui.notify` when no theme is present
  * (minimal test stubs).
@@ -591,7 +591,7 @@ function showStartupNotice(
   setLlamaStatus(ctx, styled);
   startupNoticeTimer = setTimeout(() => {
     clearStartupNotice();
-  }, 5_000);
+  }, 2_500);
   startupNoticeTimer.unref?.();
 }
 
