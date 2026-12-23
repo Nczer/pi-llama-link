@@ -182,12 +182,13 @@ describe("session-start line", () => {
     expect(r.setModels).toEqual([]);
   });
 
-  it("names the resident model when the capacity is unknown, and switches nothing", async () => {
+  it("says only `not loaded` when the capacity is unknown, and switches nothing", async () => {
     // No /props answer: capacity cannot be judged — announce, never switch.
+    // Resident names live in /llama-model, not the startup line.
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" });
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
-    expect(r.notices).toEqual([`info: m1 not loaded — m2 loaded`]);
+    expect(r.notices).toEqual([`info: m1 not loaded`]);
     expect(r.setModels).toEqual([]);
   });
 
@@ -198,9 +199,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual(["local-1/m2"]);
     expect(r.dialog).toBeUndefined();
-    expect(lastInfo(r.notices)).toBe(
-      `info: m1 not loaded — switched to m2`,
-    );
+    expect(lastInfo(r.notices)).toBe(`info: switched to m2`);
   });
 
   it("sleeping counts as resident for the capacity switch", async () => {
@@ -210,14 +209,12 @@ describe("session-start line", () => {
     expect(r.setModels).toEqual(["local-1/m2"]);
   });
 
-  it("announces with the occupancy when the server has room (1 of 2)", async () => {
+  it("says only `not loaded` when the server has room (1 of 2), and switches nothing", async () => {
     const live = await fakeRouter({ m1: "unloaded", m2: "loaded" }, 0, 2);
     useSettings(live, null);
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
-    expect(lastInfo(r.notices)).toBe(
-      `info: m1 not loaded — m2 loaded (1/2)`,
-    );
+    expect(lastInfo(r.notices)).toBe(`info: m1 not loaded`);
   });
 
   it("warns when the server is full — pi's model would evict a resident", async () => {
@@ -226,7 +223,7 @@ describe("session-start line", () => {
     const r = await run({ provider: "local-1", id: "m1" });
     expect(r.setModels).toEqual([]);
     expect(r.notices).toContain(
-      `warning: Local 1 is full — m2, m3 loaded (2/2); loading m1 evicts one`,
+      `warning: Local 1 full (2/2) — loading m1 evicts one`,
     );
   });
 

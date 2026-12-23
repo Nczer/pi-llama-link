@@ -533,13 +533,13 @@ const STARTUP_STATE_WORD: Record<string, string> = {
  *
  * What it says: pi's own header already names the current model, so the line
  * adds the one fact pi cannot know — whether that model is resident on the slot
- * that serves it, in which state. When it is not resident, the line says what
- * is resident instead, and the server's capacity decides what happens next: at
- * `max_instances` 1 the resident model is about to be evicted by pi's first
- * request anyway, so pi switches onto it (free — no reload); above one the
- * models coexist, the choice stays the user's, and a full server warns that
- * loading pi's model evicts one of the residents. Addresses, server kind and
- * build stay in /llama-model.
+ * that serves it, in which state. When it is not resident, the server's
+ * capacity decides what happens next: at `max_instances` 1 the resident model
+ * is about to be evicted by pi's first request anyway, so pi switches onto it
+ * (free — no reload) and the line says only the switch; above one the models
+ * coexist, the choice stays the user's, and a full server warns that loading
+ * pi's model evicts one of the residents. Resident names, occupancy, addresses,
+ * server kind and build stay in /llama-model.
  *
  * Silent: pi on a model this extension does not serve (nothing local to
  * report), and a slot that does not answer while another serves pi's model — a
@@ -647,26 +647,23 @@ async function startupLine(
     // rescue rule): changing the model of a run nobody is watching.
     const ok = await switchPiModel(pi, ctx, own.server, resident[0], own.models, true);
     const label = resident[0].aliases?.[0] || resident[0].id;
-    showStartupNotice(
-      ctx,
-      ok
-        ? `${currentId} not loaded — switched to ${label}`
-        : `${currentId} not loaded`,
-      "info",
-    );
+    // A switch needs only its outcome: the header now names the new model,
+    // so the old model's unloaded state is noise.
+    showStartupNotice(ctx, ok ? `switched to ${label}` : `${currentId} not loaded`, "info");
     return;
   }
 
   // More than one resident fits (or the server does not say): pi's model and
-  // the residents coexist — announce them, and warn when the server is full,
-  // because then pi's first request evicts one of them.
-  const names = resident.map((m) => m.aliases?.[0] || m.id).join(", ");
+  // the residents coexist and the choice is the user's — the line only says
+  // pi's model is not resident (names and occupancy live in /llama-model),
+  // and warns when the server is full, because then pi's first request
+  // evicts one of the residents.
   const full = max !== undefined && resident.length >= max;
   showStartupNotice(
     ctx,
     full
-      ? `${shortName(own.server)} is full — ${names} loaded (${resident.length}/${max}); loading ${currentId} evicts one`
-      : `${currentId} not loaded — ${names} loaded${max !== undefined ? ` (${resident.length}/${max})` : ""}`,
+      ? `${shortName(own.server)} full (${resident.length}/${max}) — loading ${currentId} evicts one`
+      : `${currentId} not loaded`,
     full ? "warning" : "info",
   );
 }
